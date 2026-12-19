@@ -3,6 +3,7 @@ import { Printer, ArrowLeft } from 'lucide-react';
 import { api } from './api';
 import { Btn, Empty, fmtDate, inr, go } from './ui';
 import { amountInWords, stateWithCode } from './constants.js';
+import logoImg from './logo.png';
 
 export default function Invoice({ id }) {
   const [d, setD] = useState(null);
@@ -45,7 +46,7 @@ export default function Invoice({ id }) {
 
         <div className="flex justify-between items-start border-b-2 border-blue-900 pb-3 gap-4">
           <div className="flex gap-3 items-start">
-          {c.logo && <img src={c.logo} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} className="h-16 w-16 object-contain shrink-0" />}
+          {(c.logo || logoImg) && <img src={c.logo || logoImg} alt="Flycend International Manpower" onError={(e) => { e.currentTarget.style.display = 'none'; }} className="h-16 w-16 object-contain shrink-0" />}
           <div>
             <h1 className="text-xl font-extrabold text-blue-900">{c.name}</h1>
             <p className="text-xs whitespace-pre-line">{[c.address, [c.city, c.state, c.pincode].filter(Boolean).join(', ')].filter(Boolean).join('\n')}</p>

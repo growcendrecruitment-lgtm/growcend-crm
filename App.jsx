@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Building2, Users as UsersIcon, PhoneCall, FileText, IndianRupee, Globe, Plane, Briefcase, LogOut,
+  Building2, Users as UsersIcon, PhoneCall, FileText, IndianRupee, Briefcase, LogOut,
   UserPlus, CalendarClock, Settings as SettingsIcon, Menu, X, KeyRound, Eye, ClipboardList
 } from 'lucide-react';
 import { api, getToken, setToken } from './api';
+import logoImg from './logo.png';
 import { AppCtx, go } from './ui';
 import Login from './Login';
 import CandidateList from './CandidateList';
@@ -114,16 +115,10 @@ function Shell({ user, onLogout }) {
         <header className="bg-blue-900 text-white shadow-md px-3 sm:px-6 py-2.5 flex justify-between items-center sticky top-0 z-30">
           <div className="flex items-center gap-3">
             <button className="lg:hidden" onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X /> : <Menu />}</button>
-            <div className="w-10 h-10 rounded-full bg-white p-0.5 flex items-center justify-center border-2 border-blue-300 shrink-0">
-              <div className="w-full h-full rounded-full bg-blue-900 flex flex-col items-center justify-center relative overflow-hidden">
-                <Globe className="w-5 h-5 text-blue-200 absolute opacity-40" />
-                <span className="z-10 text-[6px] font-bold tracking-tighter">GROWCEND</span>
-                <Plane className="w-2.5 h-2.5 text-amber-400 z-10 -rotate-45" />
-              </div>
-            </div>
+            <img src={logoImg} alt="Flycend International Manpower" className="w-11 h-11 rounded-full bg-white p-0.5 object-contain shrink-0 shadow-sm" />
             <div>
-              <h1 className="text-sm sm:text-base font-extrabold tracking-wide">GROWCEND INDIA PVT LTD</h1>
-              <p className="text-[10px] sm:text-xs text-blue-200 hidden sm:block">Overseas Recruitment & Visa Consultancy CRM</p>
+              <h1 className="text-sm sm:text-base font-extrabold tracking-wide">FLYCEND INTERNATIONAL MANPOWER</h1>
+              <p className="text-[10px] sm:text-xs text-blue-200 hidden sm:block">Flycend International Manpower CRM</p>
             </div>
           </div>
           <div className="flex items-center gap-3">

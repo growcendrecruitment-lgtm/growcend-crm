@@ -258,7 +258,7 @@ export const Submission = mongoose.models.Submission || mongoose.model('Submissi
 const settingsSchema = new Schema({
   _id: { type: String, default: 'main' },
   company: {
-    name: { type: String, default: 'GROWCEND INDIA PRIVATE LIMITED' },
+    name: { type: String, default: 'FLYCEND INTERNATIONAL MANPOWER' },
     address: str, city: str, state: str, pincode: str,
     phone: str, email: str, website: str, gstin: str, pan: str, cin: str, raLicense: str,
     logo: { type: String, default: '' } // small image as data URL, printed on bills

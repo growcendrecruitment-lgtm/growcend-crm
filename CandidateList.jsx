@@ -54,7 +54,7 @@ export default function CandidateList({ title, statusFilter, due, refreshKey = 0
         <span className="text-xs text-slate-500">{meta.total} records</span>
         <button onClick={load} title="Refresh" className="text-slate-500 hover:text-blue-900 p-1"><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /></button>
         {!compact && (
-          <Btn variant="light" title="Download the records you are allowed to see" onClick={() => downloadFile(`/leads/export.csv${owner ? `?owner=${owner}` : ''}`, 'growcend-candidates.csv').catch((e) => notify(e.message, 'error'))}>
+          <Btn variant="light" title="Download the records you are allowed to see" onClick={() => downloadFile(`/leads/export.csv${owner ? `?owner=${owner}` : ''}`, 'flycend-candidates.csv').catch((e) => notify(e.message, 'error'))}>
             <Download className="w-4 h-4" /> Excel
           </Btn>
         )}

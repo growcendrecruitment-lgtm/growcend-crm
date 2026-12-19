@@ -353,7 +353,7 @@ app.get('/api/leads/export.csv', auth, wrap(async (req, res) => {
     l.docAssignedTo?.name, l.createdByName, l.packageAmount, l.paidAmount,
     (l.packageAmount || 0) - (l.paidAmount || 0), fmtDate(l.nextFollowUp), fmtDate(l.createdAt)]);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="growcend-candidates-${fmtDate(new Date())}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="flycend-candidates-${fmtDate(new Date())}.csv"`);
   res.send(toCSV([head, ...rows]));
 }));
 
@@ -609,7 +609,7 @@ app.get('/api/payments', auth, allow([...new Set(['super_admin', ...CAN_PAY])]),
       p.purpose, p.mode, p.reference, p.gst?.taxable, p.gst?.cgst, p.gst?.sgst, p.gst?.igst, p.amount,
       p.cancelled ? `Cancelled: ${p.cancelReason}` : 'Valid', p.createdByName]);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="growcend-payments-${from || 'all'}-${to || ''}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="flycend-payments-${from || 'all'}-${to || ''}.csv"`);
     return res.send(toCSV([head, ...rows]));
   }
   res.json({ items, totals });
