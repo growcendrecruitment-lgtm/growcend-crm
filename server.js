@@ -784,6 +784,79 @@ app.patch('/api/candidates/:id', auth, wrap(async (req, res) => {
   res.json({ candidate, matchInfo });
 }));
 
+// ---------- 5B. NEW LEAD CALLER — OWN TODAY SUMMARY & MISSED CALLS ----------
+const MISSED_STATUSES = ['Busy', 'Not Answered / Not Attended', 'Switched Off', 'Not Reachable', 'On Another Call', 'Call Failed'];
+
+app.get('/api/new-lead/my-summary', auth, allow(['new_lead_telecaller', 'super_admin']), wrap(async (req, res) => {
+  const todayStart = startOfTodayIST();
+  const todayEnd = endOfTodayIST();
+  const uid = req.user._id;
+
+  const [todayForms, todayCalls, missedCandidates] = await Promise.all([
+    Candidate.find({ registeredBy: uid, registeredAt: { $gte: todayStart, $lte: todayEnd } })
+      .select('crmId name phone trade registrationType queue registeredAt latestTechStatus whatsappChannel')
+      .sort({ registeredAt: -1 })
+      .lean(),
+    CallRecord.find({ employee: uid, calledAt: { $gte: todayStart, $lte: todayEnd } })
+      .select('techStatus callType calledAt')
+      .lean(),
+    Candidate.find({ registeredBy: uid, latestTechStatus: { $in: MISSED_STATUSES } })
+      .select('crmId name phone trade registrationType latestTechStatus latestRemarks lastCalledAt registeredAt')
+      .sort({ updatedAt: -1 })
+      .limit(100)
+      .lean()
+  ]);
+
+  const fullFormsToday = todayForms.filter((c) => c.registrationType === 'full').length;
+  const inquiriesToday = todayForms.filter((c) => c.registrationType === 'inquiry_only').length;
+  const totalCallsToday = todayCalls.length;
+  const answeredCallsToday = todayCalls.filter((c) => c.techStatus === 'Answered').length;
+  const missedCallsToday = todayCalls.filter((c) => MISSED_STATUSES.includes(c.techStatus)).length;
+
+  res.json({
+    formsFilledToday: todayForms.length,
+    fullFormsToday,
+    inquiriesToday,
+    totalCallsToday,
+    answeredCallsToday,
+    missedCallsToday,
+    missedPendingCount: missedCandidates.length,
+    todayForms,
+    missedList: missedCandidates
+  });
+}));
+
+app.post('/api/new-lead/missed-callback/:id', auth, allow(['new_lead_telecaller', 'super_admin']), wrap(async (req, res) => {
+  const candidate = await Candidate.findById(req.params.id);
+  if (!candidate) return res.status(404).json({ message: 'Record not found' });
+  if (req.user.role === 'new_lead_telecaller' && String(candidate.registeredBy) !== String(req.user._id)) {
+    return res.status(403).json({ message: 'You can only update your own missed calls.' });
+  }
+  const { techStatus, remarks } = req.body || {};
+  if (!TECH_CALL_STATUSES.includes(techStatus)) {
+    return res.status(400).json({ message: 'Valid Call Status is required.' });
+  }
+
+  await CallRecord.create({
+    candidate: candidate._id,
+    callType: 'outgoing',
+    techStatus,
+    remarks: String(remarks || '').trim() || `Callback logged (${techStatus})`,
+    employee: req.user._id,
+    employeeName: req.user.name,
+    employeeRole: req.user.role,
+    calledAt: new Date()
+  });
+
+  candidate.latestTechStatus = techStatus;
+  if (remarks) candidate.latestRemarks = String(remarks).trim();
+  candidate.lastCalledAt = new Date();
+  candidate.lastCalledByName = req.user.name;
+  await candidate.save();
+
+  res.json({ ok: true, candidate });
+}));
+
 // ---------- 6. CALLING HISTORY, 7-DAY CRO FOLLOW-UP & AUTOMATIC ROUTING ----------
 app.post('/api/candidates/:id/calls', auth, wrap(async (req, res) => {
   const candidate = await Candidate.findById(req.params.id);

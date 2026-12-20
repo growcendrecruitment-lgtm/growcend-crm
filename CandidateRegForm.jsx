@@ -1,15 +1,173 @@
-import React, { useContext, useEffect, useState } from 'react';
-import { UserPlus, AlertTriangle, CheckCircle2, MessageCircle, ExternalLink } from 'lucide-react';
+import React, { useCallback, useContext, useEffect, useState } from 'react';
+import {
+  UserPlus, AlertTriangle, CheckCircle2, MessageCircle, ExternalLink,
+  PhoneCall, PhoneMissed, ClipboardCheck, RefreshCw
+} from 'lucide-react';
 import { api } from './api';
-import { AppCtx, Btn, Card, Badge, go, fmtDateTime } from './ui';
+import { AppCtx, Btn, Card, Badge, Empty, go, fmtDateTime } from './ui';
 import {
   LEAD_SOURCES, TECH_CALL_STATUSES, DECISION_STATUSES, NOT_INTERESTED_REASONS,
   AVAILABILITY_OPTIONS, QUEUE_LABELS
 } from './constants.js';
 
+// Compact 4-tile live KPI bar for New Lead Caller
+function NewLeadTodayBar({ stats, onOpenSummary }) {
+  if (!stats) return null;
+  const tiles = [
+    { label: 'Forms Filled Today', sub: `${stats.fullFormsToday} Full · ${stats.inquiriesToday} Inquiry`, value: stats.formsFilledToday, tone: 'text-blue-900', icon: ClipboardCheck },
+    { label: 'Total Calls Today', sub: 'Incoming / Outgoing', value: stats.totalCallsToday, tone: 'text-slate-800', icon: PhoneCall },
+    { label: 'Answered Calls', sub: 'Jawab Diye Gaye', value: stats.answeredCallsToday, tone: 'text-emerald-700', icon: CheckCircle2 },
+    { label: 'Missed Calls Pending', sub: 'Wapas Call Karna Hai', value: stats.missedPendingCount, tone: 'text-rose-700', icon: PhoneMissed }
+  ];
+  return (
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      {tiles.map((t) => {
+        const Icon = t.icon;
+        return (
+          <button key={t.label} type="button" onClick={onOpenSummary}
+            className="bg-white rounded-xl border border-slate-200 hover:border-blue-400 p-3 text-left shadow-sm transition">
+            <div className="flex items-center justify-between text-[11px] text-slate-500 font-semibold">
+              <span>{t.label}</span>
+              <Icon className={`w-4 h-4 ${t.tone}`} />
+            </div>
+            <div className={`text-2xl font-extrabold mt-1 ${t.tone}`}>{t.value}</div>
+            <div className="text-[10px] text-slate-400">{t.sub}</div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// Dedicated "My Today's Work & Missed Calls" Screen for New Lead Caller
+export function NewLeadMySummary() {
+  const { notify } = useContext(AppCtx);
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [cbId, setCbId] = useState(null);
+  const [cbStatus, setCbStatus] = useState('Answered');
+  const [cbRemark, setCbRemark] = useState('');
+
+  const load = useCallback(() => {
+    setLoading(true);
+    api('/new-lead/my-summary')
+      .then(setData)
+      .catch((e) => notify(e.message, 'error'))
+      .finally(() => setLoading(false));
+  }, [notify]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const submitCallback = async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/new-lead/missed-callback/${cbId}`, { method: 'POST', body: { techStatus: cbStatus, remarks: cbRemark } });
+      notify('Callback status updated!');
+      setCbId(null);
+      setCbRemark('');
+      load();
+    } catch (err) { notify(err.message, 'error'); }
+  };
+
+  if (loading) return <Empty>Loading your today&apos;s summary…</Empty>;
+  if (!data) return <Empty>Could not load summary.</Empty>;
+
+  return (
+    <div className="space-y-4 max-w-5xl mx-auto">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xl font-extrabold text-slate-900">My Today&apos;s Work &amp; Missed Calls</h2>
+          <p className="text-xs text-slate-500">Aaj aapne kitne forms bhare, kitne calls aaye/answer kiye, aur kaunse missed calls wapas karne hain.</p>
+        </div>
+        <Btn variant="light" onClick={load}><RefreshCw className="w-3.5 h-3.5" /> Refresh</Btn>
+      </div>
+
+      <NewLeadTodayBar stats={data} onOpenSummary={() => {}} />
+
+      {/* Pending Missed Calls to Call Back */}
+      <Card title={`Pending Missed / Unanswered Calls to Call Back (${data.missedList?.length || 0})`}>
+        {!data.missedList?.length ? (
+          <p className="text-xs text-emerald-700 font-semibold">Great! Abhi koi pending missed call nahi hai.</p>
+        ) : (
+          <div className="space-y-2 text-xs">
+            {data.missedList.map((m) => (
+              <div key={m._id} className="border rounded-lg p-3 bg-rose-50/40 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900">{m.name}</span>
+                    <span className="text-slate-500 ml-2">{m.phone} · {m.crmId}</span>
+                    <div className="flex flex-wrap gap-1.5 mt-1">
+                      <Badge tone="rose">{m.latestTechStatus}</Badge>
+                      <Badge tone="slate">{m.trade || 'Quick Inquiry'}</Badge>
+                    </div>
+                    {m.latestRemarks && <p className="text-[11px] text-slate-600 mt-1">Remark: {m.latestRemarks}</p>}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <a href={`tel:${m.phone}`} className="bg-blue-900 text-white px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1">
+                      <PhoneCall className="w-3.5 h-3.5" /> Call Back
+                    </a>
+                    <Btn variant="light" onClick={() => { setCbId(cbId === m._id ? null : m._id); setCbStatus('Answered'); setCbRemark(''); }}>
+                      Update Status
+                    </Btn>
+                  </div>
+                </div>
+
+                {cbId === m._id && (
+                  <form onSubmit={submitCallback} className="pt-2 border-t flex flex-wrap gap-2">
+                    <select value={cbStatus} onChange={(e) => setCbStatus(e.target.value)} className="border rounded-lg p-1.5 bg-white">
+                      {TECH_CALL_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                    <input value={cbRemark} onChange={(e) => setCbRemark(e.target.value)} placeholder="Callback remark..." className="flex-1 min-w-[160px] border rounded-lg p-1.5 bg-white" />
+                    <Btn type="submit" variant="success">Save</Btn>
+                  </form>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Today's Filled Forms List */}
+      <Card title={`Forms & Inquiries Filled Today (${data.todayForms?.length || 0})`}>
+        {!data.todayForms?.length ? (
+          <p className="text-xs text-slate-500">Aaj abhi tak koi form submit nahi hua hai.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b text-slate-600">
+                <tr>
+                  <th className="p-2">Time</th>
+                  <th className="p-2">Candidate</th>
+                  <th className="p-2">Type / Trade</th>
+                  <th className="p-2">Call Status</th>
+                  <th className="p-2">WhatsApp Link</th>
+                  <th className="p-2">Routed Queue</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {data.todayForms.map((c) => (
+                  <tr key={c._id}>
+                    <td className="p-2 text-slate-500">{fmtDateTime(c.registeredAt)}</td>
+                    <td className="p-2 font-bold">{c.name} <span className="font-normal text-slate-500">({c.phone})</span></td>
+                    <td className="p-2">{c.registrationType === 'full' ? (c.trade || 'Full Form') : 'Quick Inquiry'}</td>
+                    <td className="p-2"><Badge tone={c.latestTechStatus === 'Answered' ? 'green' : 'amber'}>{c.latestTechStatus || '—'}</Badge></td>
+                    <td className="p-2">{c.whatsappChannel?.sent ? <Badge tone="green">Sent</Badge> : <Badge tone="slate">Not Sent</Badge>}</td>
+                    <td className="p-2"><Badge tone="blue">{QUEUE_LABELS[c.queue] || c.queue}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
 export default function CandidateRegForm({ initialMode = 'full' }) {
   const { user, notify, whatsappChannelUrl } = useContext(AppCtx);
   const [formDef, setFormDef] = useState(null);
+  const [myStats, setMyStats] = useState(null);
   const [mode, setMode] = useState(initialMode);
   const [vals, setVals] = useState({
     leadSource: 'Direct Phone Calls',
@@ -30,10 +188,17 @@ export default function CandidateRegForm({ initialMode = 'full' }) {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState(null);
 
+  const loadStats = useCallback(() => {
+    if (user.role === 'new_lead_telecaller' || user.role === 'super_admin') {
+      api('/new-lead/my-summary').then(setMyStats).catch(() => {});
+    }
+  }, [user.role]);
+
   useEffect(() => { setMode(initialMode); }, [initialMode]);
   useEffect(() => {
     api('/forms/candidate_registration').then(setFormDef).catch((e) => notify(e.message, 'error'));
-  }, [notify]);
+    loadStats();
+  }, [notify, loadStats]);
 
   const setField = (k, v) => setVals((prev) => ({ ...prev, [k]: v }));
 
@@ -60,7 +225,7 @@ export default function CandidateRegForm({ initialMode = 'full' }) {
 
   const submit = async (e) => {
     e.preventDefault();
-    if (dup) return notify('Ye mobile number pehle se database me hai! Existing profile kholein.', 'error');
+    if (dup) return notify('Ye mobile number pehle se database me hai!', 'error');
     if (mode === 'inquiry_only' && vals.initialDecisionStatus === 'Not Interested' && (!vals.initialNotInterestedReason || !vals.initialRemarks?.trim())) {
       return notify('Not Interested chunne par Reason aur Remarks zaroori hain.', 'error');
     }
@@ -69,6 +234,7 @@ export default function CandidateRegForm({ initialMode = 'full' }) {
       const res = await api('/candidates', { method: 'POST', body: { ...vals, registrationType: mode, customData } });
       setResult(res);
       notify(`Candidate ${res.candidate.crmId} saved!`);
+      loadStats();
       setVals({
         leadSource: vals.leadSource, passportAvailable: 'Yes', gulfReturn: 'No',
         availability: 'Immediately Available', isOldDatabase: false,
@@ -88,13 +254,17 @@ export default function CandidateRegForm({ initialMode = 'full' }) {
 
   return (
     <div className="max-w-4xl mx-auto space-y-4">
+      {user.role === 'new_lead_telecaller' && (
+        <NewLeadTodayBar stats={myStats} onOpenSummary={() => go('/my-today')} />
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 flex items-center gap-2">
             <UserPlus className="w-5 h-5 text-blue-900" />
             {mode === 'full' ? (formDef?.title || 'Full Candidate Registration Form') : 'Quick Inquiry Only'}
           </h2>
-          <p className="text-xs text-slate-500">Staff auto-filled: <b>{user.name}</b> · Date & Time auto-saved · Round-Robin Demand Matching active</p>
+          <p className="text-xs text-slate-500">Staff auto-filled: <b>{user.name}</b> · Date &amp; Time auto-saved · Round-Robin Demand Matching active</p>
         </div>
         <div className="flex gap-2 bg-white p-1 rounded-lg border border-slate-200">
           <button type="button" onClick={() => setMode('full')}
@@ -124,9 +294,6 @@ export default function CandidateRegForm({ initialMode = 'full' }) {
           <p className="text-xs text-emerald-800">
             <b>Automatic Routing:</b> <Badge tone={result.routedQueue === 'demand_calling' ? 'green' : 'blue'}>{QUEUE_LABELS[result.routedQueue] || result.routedQueue}</Badge>
             {result.assignedCaller && <> · Round-Robin Assigned to: <b>{result.assignedCaller}</b></>}
-            {result.matchedDemands?.length > 0
-              ? ` — Active Demand(s): ${result.matchedDemands.map((d) => `${d.demandCode} ${d.trade} (${d.country})`).join(', ')}`
-              : result.routedQueue === 'relationship' ? ' — No Active Demand for this trade → Routed to Candidate Relationship Officer.' : ''}
           </p>
         </div>
       )}

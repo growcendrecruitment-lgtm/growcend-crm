@@ -7,7 +7,7 @@ import {
 import { api, getToken, setToken } from './api';
 import { AppCtx, Card, go } from './ui';
 import Login from './Login';
-import CandidateRegForm from './CandidateRegForm';
+import CandidateRegForm, { NewLeadMySummary } from './CandidateRegForm';
 import { CandidateDatabase, CandidateProfile, OldDatabaseByDemand } from './CandidateViews';
 import DemandsManager from './DemandsManager';
 import FormEditor from './FormEditor';
@@ -17,11 +17,12 @@ import logoImg from './logo.png';
 
 // Exact Role-Based Dashboards per Telecaller Dashboard Requirements
 function getNavForRole(role) {
-  // 1. New Lead Caller Dashboard — ONLY 2 main options
+  // 1. New Lead Caller Dashboard — Registration, Quick Inquiry & Own Today Summary / Missed Calls
   if (role === 'new_lead_telecaller') {
     return [
       { path: '/', label: 'Full Candidate Registration Form', icon: UserPlus },
-      { path: '/quick-inquiry', label: 'Quick Inquiry Only', icon: ClipboardList }
+      { path: '/quick-inquiry', label: 'Quick Inquiry Only', icon: ClipboardList },
+      { path: '/my-today', label: "My Today's Work & Missed Calls", icon: PhoneCall }
     ];
   }
   // 2. Candidate Relationship Officer Dashboard — 2 Candidate Lists + 2 Follow-up Options (NO Trade/Country sections)
@@ -184,6 +185,7 @@ function Shell({ user, whatsappChannelUrl, onLogout }) {
   else if (parts[0] === 'candidate' && parts[1]) page = <CandidateProfile key={parts[1]} id={parts[1]} />;
   else if (parts[0] === 'register') page = <CandidateRegForm key="full" initialMode="full" />;
   else if (parts[0] === 'quick-inquiry') page = <CandidateRegForm key="inquiry" initialMode="inquiry_only" />;
+  else if (parts[0] === 'my-today') page = <NewLeadMySummary />;
   else if (parts[0] === 'old-db-demands') page = <OldDatabaseByDemand />;
   else if (parts[0] === 'view' && parts[1]) {
     const navMatch = nav.find((n) => n.path === route);
