@@ -421,11 +421,13 @@ export function CandidateProfile({ id }) {
   const logCall = async (e) => {
     e.preventDefault();
     try {
-      await api(`/candidates/${id}/calls`, { method: 'POST', body: callForm });
+      const res = await api(`/candidates/${id}/calls`, { method: 'POST', body: callForm });
       const msg = user.role === 'relationship_officer'
-        ? 'Call saved! Next follow-up automatically set for +7 days.'
+        ? (callForm.decisionStatus === 'Interested'
+            ? `Candidate Interested! Re-assigned back to Job Demand Caller${res.reassignedTo ? ` (${res.reassignedTo})` : ''}.`
+            : 'Call saved! Next follow-up automatically set for +7 days.')
         : callForm.decisionStatus === 'Not Interested'
-          ? 'Saved & routed to Candidate Relationship Officer (Active Demand Not Interested list).'
+          ? `Saved & Round-Robin assigned to Candidate Relationship Officer${res.reassignedTo ? ` (${res.reassignedTo})` : ''}.`
           : 'Calling record saved!';
       notify(msg);
       setCallForm({ demandId: '', techStatus: 'Answered', decisionStatus: '', notInterestedReason: '', remarks: '', nextFollowUpDate: '' });
@@ -509,7 +511,7 @@ export function CandidateProfile({ id }) {
               <Badge tone="blue">{c.crmId}</Badge>
               <Badge tone="green">{QUEUE_LABELS[c.queue] || c.queue}</Badge>
             </div>
-            <p className="text-xs text-slate-500 mt-1">Staff: <b>{c.staffName || c.registeredByName}</b> · Registered: {fmtDateTime(c.registeredAt)} · Source: {c.leadSource}</p>
+            <p className="text-xs text-slate-500 mt-1">Staff: <b>{c.staffName || c.registeredByName}</b> · Registered: {fmtDateTime(c.registeredAt)} · Source: {c.leadSource}{c.assignedCROName ? ` · CRO: ${c.assignedCROName}` : ''}{c.assignedDemandTelecallerName ? ` · Demand Caller: ${c.assignedDemandTelecallerName}` : ''}</p>
           </div>
           {c.assignedCounsellorName && <Badge tone="purple">Counsellor: {c.assignedCounsellorName}</Badge>}
         </div>
@@ -620,8 +622,24 @@ export function CandidateProfile({ id }) {
           </form>
         </Card>
 
-        {/* Direct Assign to Counsellor */}
+        {/* Re-assign Back to Job Demand Caller (for CRO) + Assign to Counsellor */}
         <div className="space-y-4">
+          {(user.role === 'relationship_officer' || user.role === 'super_admin') && c.queue === 'relationship' && (
+            <Card title="Candidate Said Yes Again → Send Back to Job Demand Caller">
+              <p className="text-xs text-slate-600 mb-2.5">
+                Agar candidate dobara Interested ho gaya hai, to click karein — ye lead Round-Robin ke through wapas <b>Job Demand Caller Dashboard</b> me assign ho jayegi.
+              </p>
+              <Btn variant="primary" className="w-full" onClick={async () => {
+                try {
+                  const res = await api(`/candidates/${id}/reassign-demand-caller`, { method: 'POST', body: {} });
+                  notify(`Re-assigned back to Job Demand Caller${res.assignedCaller ? ` (${res.assignedCaller})` : ''}!`);
+                  load();
+                } catch (err) { notify(err.message, 'error'); }
+              }}>
+                Re-assign to Job Demand Caller Dashboard
+              </Btn>
+            </Card>
+          )}
           <Card title="Interested → Assign Directly to Counsellor">
             <form onSubmit={assignCounsellor} className="space-y-2.5 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

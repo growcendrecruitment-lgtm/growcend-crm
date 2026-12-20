@@ -78,15 +78,17 @@ function sanitizeDemandForUser(d, role) {
   return obj;
 }
 
-// ---------- AUTOMATIC ROUND-ROBIN DISTRIBUTION FOR JOB DEMAND CALLERS ----------
-async function pickRoundRobinDemandCaller() {
-  const activeCallers = await User.find({ role: 'job_demand_telecaller', active: true })
+// ---------- AUTOMATIC ROUND-ROBIN DISTRIBUTION (JOB DEMAND CALLERS & CROs) ----------
+async function pickRoundRobinByRole(role, counterKey) {
+  const activeUsers = await User.find({ role, active: true })
     .sort({ createdAt: 1, _id: 1 })
     .lean();
-  if (!activeCallers.length) return null;
-  const seq = await nextSeq('round_robin_demand_caller');
-  return activeCallers[(seq - 1) % activeCallers.length];
+  if (!activeUsers.length) return null;
+  const seq = await nextSeq(counterKey);
+  return activeUsers[(seq - 1) % activeUsers.length];
 }
+const pickRoundRobinDemandCaller = () => pickRoundRobinByRole('job_demand_telecaller', 'round_robin_demand_caller');
+const pickRoundRobinCRO = () => pickRoundRobinByRole('relationship_officer', 'round_robin_cro');
 
 // ---------- AUTOMATIC JOB DEMAND MATCHING ENGINE ----------
 function computeSecondaryEligibility(candidate, demand) {
@@ -136,10 +138,22 @@ async function syncCandidateMatching(candidate, { isNewRegistration = false } = 
     } else {
       candidate.queue = 'relationship';
       candidate.croCategory = 'no_matching_demand';
+      if (!candidate.assignedCRO) {
+        const cro = await pickRoundRobinCRO();
+        if (cro) {
+          candidate.assignedCRO = cro._id;
+          candidate.assignedCROName = cro.name;
+        }
+      }
     }
   }
   await candidate.save();
-  return { matchedDemands: activeDemands, queue: candidate.queue, assignedCaller: candidate.assignedDemandTelecallerName };
+  return {
+    matchedDemands: activeDemands,
+    queue: candidate.queue,
+    assignedCaller: candidate.assignedDemandTelecallerName,
+    assignedCRO: candidate.assignedCROName
+  };
 }
 
 async function syncDatabaseForTrade(trade) {
@@ -158,10 +172,18 @@ async function syncDatabaseForTrade(trade) {
       if (activeIds.length > 0 && c.queue !== 'demand_calling') {
         c.queue = 'demand_calling';
         c.croCategory = '';
+        if (!c.assignedDemandTelecaller) {
+          const caller = await pickRoundRobinDemandCaller();
+          if (caller) { c.assignedDemandTelecaller = caller._id; c.assignedDemandTelecallerName = caller.name; c.assignedDemandTelecallerAt = new Date(); }
+        }
         movedToDemand++;
       } else if (activeIds.length === 0 && c.queue === 'demand_calling') {
         c.queue = 'relationship';
         c.croCategory = 'no_matching_demand';
+        if (!c.assignedCRO) {
+          const cro = await pickRoundRobinCRO();
+          if (cro) { c.assignedCRO = cro._id; c.assignedCROName = cro.name; }
+        }
         movedToRelationship++;
       }
     }
@@ -450,21 +472,18 @@ function buildCandidateFilter(q, user) {
   const filter = {};
   const view = q.view || 'all';
 
+  const croScope = user.role === 'relationship_officer' ? { assignedCRO: user._id } : {};
   if (view === 'cro_not_interested') {
-    filter.queue = 'relationship';
-    filter.croCategory = 'demand_not_interested';
+    Object.assign(filter, croScope, { queue: 'relationship', croCategory: 'demand_not_interested' });
   } else if (view === 'cro_no_demand') {
-    filter.queue = 'relationship';
-    filter.croCategory = { $ne: 'demand_not_interested' };
+    Object.assign(filter, croScope, { queue: 'relationship', croCategory: { $ne: 'demand_not_interested' } });
   } else if (view === 'cro_pending_followups') {
-    filter.queue = 'relationship';
-    filter.$or = [
-      { croFollowUpStatus: 'pending' },
-      { nextFollowUpDate: { $lte: endOfTodayIST() } }
-    ];
+    Object.assign(filter, croScope, {
+      queue: 'relationship',
+      $or: [{ croFollowUpStatus: 'pending' }, { nextFollowUpDate: { $lte: endOfTodayIST() } }]
+    });
   } else if (view === 'cro_completed_followups') {
-    filter.queue = 'relationship';
-    filter.croFollowUpStatus = 'completed';
+    Object.assign(filter, croScope, { queue: 'relationship', croFollowUpStatus: 'completed' });
   } else if (view === 'my_new_matching') {
     filter.queue = 'demand_calling';
     filter.isOldDatabase = false;
@@ -536,6 +555,20 @@ function buildCandidateFilter(q, user) {
 }
 
 app.get('/api/candidates', auth, wrap(async (req, res) => {
+  // Strict Role-Based Access Enforcement (cannot bypass via direct API/URL)
+  const v = req.query.view || 'all';
+  if (req.user.role === 'new_lead_telecaller') {
+    return res.status(403).json({ message: 'New Lead Caller access is limited to Registration & Quick Inquiry only.' });
+  }
+  if (req.user.role === 'relationship_officer' && !['cro_not_interested', 'cro_no_demand', 'cro_pending_followups', 'cro_completed_followups'].includes(v)) {
+    return res.status(403).json({ message: 'Access restricted to Candidate Relationship Officer dashboard only.' });
+  }
+  if (req.user.role === 'job_demand_telecaller' && !['my_new_matching', 'demand_old_db'].includes(v)) {
+    return res.status(403).json({ message: 'Access restricted to Job Demand Caller dashboard only.' });
+  }
+  if (req.user.role === 'editor') {
+    return res.status(403).json({ message: 'Editor access is limited to Form Editing and Job Demand Management only.' });
+  }
   const filter = buildCandidateFilter(req.query, req.user);
   const page = Math.max(1, Number(req.query.page) || 1);
   const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 40));
@@ -812,10 +845,13 @@ app.post('/api/candidates/:id/calls', auth, wrap(async (req, res) => {
   candidate.lastCalledByName = req.user.name;
   if (computedFollowUp) candidate.nextFollowUpDate = computedFollowUp;
 
-  // Section 4 — Job Demand Caller Routing: Not Interested -> Candidate Relationship Officer (Option 1)
+  // Job Demand Caller Routing: Not Interested -> Equal Round-Robin to Candidate Relationship Officer (Option 1)
+  let reassignedTo = '';
   if ((req.user.role === 'job_demand_telecaller' || req.user.role === 'super_admin') && decisionStatus === 'Not Interested') {
+    const cro = await pickRoundRobinCRO();
     candidate.queue = 'relationship';
     candidate.croCategory = 'demand_not_interested';
+    if (cro) { candidate.assignedCRO = cro._id; candidate.assignedCROName = cro.name; reassignedTo = cro.name; }
     candidate.rejectedDemand = demandObj?._id || undefined;
     candidate.rejectedDemandCode = demandObj?.demandCode || '';
     candidate.rejectedDemandCountry = demandObj?.country || '';
@@ -827,16 +863,32 @@ app.post('/api/candidates/:id/calls', auth, wrap(async (req, res) => {
     candidate.croFollowUpStatus = 'pending';
   }
 
-  // Section 3 — CRO Call Completion marks follow-up completed & schedules next follow-up in 7 days
+  // CRO Call Handling:
+  // - If Candidate says Interested (Yes) -> Automatically re-assign BACK to Job Demand Caller Dashboard (Round-Robin)
+  // - Otherwise -> Mark CRO follow-up completed & auto-schedule next follow-up in +7 days
   if (req.user.role === 'relationship_officer') {
     candidate.croFollowUpStatus = 'completed';
     candidate.croLastFollowUpCompletedAt = new Date();
     candidate.croLastFollowUpByName = req.user.name;
-    if (!candidate.nextFollowUpDate) candidate.nextFollowUpDate = addDays(new Date(), 7);
+    if (decisionStatus === 'Interested') {
+      const caller = await pickRoundRobinDemandCaller();
+      candidate.queue = 'demand_calling';
+      candidate.croCategory = '';
+      if (caller) {
+        candidate.assignedDemandTelecaller = caller._id;
+        candidate.assignedDemandTelecallerName = caller.name;
+        candidate.assignedDemandTelecallerAt = new Date();
+        reassignedTo = caller.name;
+      }
+      await logActivity(req, 'REASSIGNED_DEMAND_CALLER', 'Candidate', candidate._id,
+        `CRO ${req.user.name} converted ${candidate.crmId} to Interested → re-assigned to Job Demand Caller ${reassignedTo || 'Queue'}`);
+    } else if (!candidate.nextFollowUpDate) {
+      candidate.nextFollowUpDate = addDays(new Date(), 7);
+    }
   }
 
   await candidate.save();
-  res.status(201).json({ record, candidate });
+  res.status(201).json({ record, candidate, reassignedTo });
 }));
 
 // ---------- 7. WHATSAPP CHANNEL LINK LOGGING ----------
@@ -868,6 +920,41 @@ app.post('/api/candidates/:id/whatsapp-channel', auth, wrap(async (req, res) => 
 }));
 
 // ---------- 8. COUNSELLOR ASSIGNMENT & RETURN TO FOLLOW-UP ----------
+app.post('/api/candidates/:id/reassign-demand-caller', auth, wrap(async (req, res) => {
+  const candidate = await Candidate.findById(req.params.id);
+  if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
+  const caller = await pickRoundRobinDemandCaller();
+  candidate.queue = 'demand_calling';
+  candidate.croCategory = '';
+  candidate.latestDecisionStatus = 'Interested';
+  candidate.croFollowUpStatus = 'completed';
+  candidate.croLastFollowUpCompletedAt = new Date();
+  candidate.croLastFollowUpByName = req.user.name;
+  if (caller) {
+    candidate.assignedDemandTelecaller = caller._id;
+    candidate.assignedDemandTelecallerName = caller.name;
+    candidate.assignedDemandTelecallerAt = new Date();
+  }
+  await candidate.save();
+
+  await CallRecord.create({
+    candidate: candidate._id,
+    callType: 'manual',
+    techStatus: 'Answered',
+    decisionStatus: 'Interested',
+    remarks: req.body?.remarks || `Candidate interested again — re-assigned to Job Demand Caller (${caller?.name || 'Queue'})`,
+    assignmentSnapshot: `Re-assigned to Job Demand Caller: ${caller?.name || 'Queue'}`,
+    isFollowUpCall: true,
+    employee: req.user._id,
+    employeeName: req.user.name,
+    employeeRole: req.user.role
+  });
+
+  await logActivity(req, 'REASSIGNED_DEMAND_CALLER', 'Candidate', candidate._id,
+    `Re-assigned ${candidate.crmId} back to Job Demand Caller ${caller?.name || 'Queue'}`);
+  res.json({ candidate, assignedCaller: caller?.name || '' });
+}));
+
 app.post('/api/candidates/:id/assign-counsellor', auth, wrap(async (req, res) => {
   const candidate = await Candidate.findById(req.params.id);
   if (!candidate) return res.status(404).json({ message: 'Candidate not found' });

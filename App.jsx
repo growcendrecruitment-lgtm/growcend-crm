@@ -163,8 +163,25 @@ function Shell({ user, whatsappChannelUrl, onLogout }) {
   const nav = getNavForRole(user.role);
   const parts = route.split('/').filter(Boolean);
 
+  const allowedPaths = new Set(nav.filter((n) => n.path).map((n) => n.path));
+  const canOpenCandidate = user.role !== 'new_lead_telecaller';
+  const isRouteAllowed = () => {
+    if (user.role === 'super_admin') return true;
+    if (parts[0] === 'candidate' && parts[1]) return canOpenCandidate;
+    if (route === '/') return true;
+    return allowedPaths.has(route);
+  };
+
   let page;
-  if (parts[0] === 'candidate' && parts[1]) page = <CandidateProfile key={parts[1]} id={parts[1]} />;
+  if (!isRouteAllowed()) {
+    page = (
+      <div className="bg-white rounded-xl border border-rose-200 p-8 text-center space-y-2 max-w-md mx-auto mt-10">
+        <p className="text-sm font-bold text-rose-700">Access Restricted</p>
+        <p className="text-xs text-slate-600">Aapke paas sirf <b>{ROLE_INFO[user.role]?.label}</b> dashboard ka access hai.</p>
+      </div>
+    );
+  }
+  else if (parts[0] === 'candidate' && parts[1]) page = <CandidateProfile key={parts[1]} id={parts[1]} />;
   else if (parts[0] === 'register') page = <CandidateRegForm key="full" initialMode="full" />;
   else if (parts[0] === 'quick-inquiry') page = <CandidateRegForm key="inquiry" initialMode="inquiry_only" />;
   else if (parts[0] === 'old-db-demands') page = <OldDatabaseByDemand />;
