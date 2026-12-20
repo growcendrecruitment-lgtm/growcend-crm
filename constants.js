@@ -4,22 +4,22 @@ export const ROLE_INFO = {
   super_admin: {
     label: 'Director / Super Admin',
     dept: 'Management',
-    desc: 'Full CRM access, user management, reports, activity logs, and integrations.'
+    desc: 'Full CRM access, dynamic user management (no user limits), reports, activity logs, and integrations.'
   },
   new_lead_telecaller: {
-    label: 'New Lead Telecaller',
-    dept: 'Telecaller Department',
-    desc: 'Handle new inquiries, register candidates, send WhatsApp Channel link, and track calls.'
+    label: 'New Lead Caller',
+    dept: 'Telecaller Dashboard',
+    desc: 'Full Candidate Registration Form & Quick Inquiry Only with WhatsApp Channel link tracking.'
   },
   relationship_officer: {
     label: 'Candidate Relationship Officer',
-    dept: 'Telecaller Department',
-    desc: 'Manage unmatched candidates, update preferences/skills/availability, and follow up.'
+    dept: 'Telecaller Dashboard',
+    desc: 'Handle Not Interested candidates from Active Demands, No Matching Demand candidates, 7-day Follow-ups, and direct Counsellor assignment.'
   },
   job_demand_telecaller: {
-    label: 'Job Demand Calling Telecaller',
-    dept: 'Telecaller Department',
-    desc: 'Call new matching leads and old database candidates for active job demands, assign interested leads to Counsellor.'
+    label: 'Job Demand Caller',
+    dept: 'Telecaller Dashboard',
+    desc: 'Call Round-Robin New Matching Candidates and Old Database by Active Job Demand; route Interested to Counsellor and Not Interested to CRO.'
   },
   editor: {
     label: 'Editor / Job Demand Manager',
@@ -29,7 +29,7 @@ export const ROLE_INFO = {
   counsellor: {
     label: 'Counsellor',
     dept: 'Counselling',
-    desc: 'Handle interested candidates assigned by Telecallers or return Not Interested leads to Telecaller Follow-up.'
+    desc: 'Handle interested candidates assigned by Job Demand Callers or Relationship Officers.'
   }
 };
 
@@ -41,12 +41,6 @@ export const CAN_MANAGE_DEMANDS = ['super_admin', 'editor'];
 export const CAN_EDIT_FORMS = ['super_admin', 'editor'];
 export const CAN_VIEW_CONFIDENTIAL_DEMAND = ['super_admin', 'editor'];
 export const CAN_EXPORT_EXCEL = ['super_admin', 'new_lead_telecaller', 'relationship_officer', 'job_demand_telecaller', 'editor'];
-
-export const CALLING_PRIORITIES = [
-  { value: 'new_leads', label: 'New Demand Matching Leads First (Telecaller 1)' },
-  { value: 'old_database', label: 'Old Candidate Database First (Telecaller 2)' },
-  { value: 'balanced', label: 'Balanced / Flexible Workload' }
-];
 
 export const LEAD_SOURCES = [
   'Instagram',
@@ -113,7 +107,6 @@ export const AVAILABILITY_OPTIONS = [
   'Not Available Right Now'
 ];
 
-// Section 10.1 — Technical Call Status (separate from Candidate Decision Status)
 export const TECH_CALL_STATUSES = [
   'Answered',
   'Busy',
@@ -125,7 +118,6 @@ export const TECH_CALL_STATUSES = [
   'Call Failed'
 ];
 
-// Section 10.2 — Candidate Decision Status
 export const DECISION_STATUSES = [
   'Interested',
   'Not Interested',
@@ -133,7 +125,6 @@ export const DECISION_STATUSES = [
   'Call Back Required'
 ];
 
-// Section 10.3 — Mandatory Not Interested Reasons
 export const NOT_INTERESTED_REASONS = [
   'Not Interested – High Service Charge',
   'Not Interested – Country',
@@ -150,11 +141,11 @@ export const CURRENCIES = ['INR', 'AED', 'SAR', 'QAR', 'KWD', 'OMR', 'BHD', 'EUR
 export const TICKET_OPTIONS = ['Ticket Included', 'Without Ticket'];
 
 export const QUEUE_LABELS = {
-  demand_calling: 'Job Demand Calling Queue',
-  relationship: 'Candidate Relationship Queue',
+  demand_calling: 'Job Demand Caller Queue',
+  relationship: 'Candidate Relationship Officer Queue',
   counsellor: 'Assigned to Counsellor',
   followup: 'Telecaller Follow-up Queue',
-  inquiry: 'Inquiry Only (Not Registered)'
+  inquiry: 'Quick Inquiry Only'
 };
 
 export const DEFAULT_REGISTRATION_FIELDS = [
@@ -169,7 +160,7 @@ export const DEFAULT_REGISTRATION_FIELDS = [
   { key: 'specialization', label: 'Specialization', type: 'text', required: false, system: true, options: [] },
   { key: 'gulfReturn', label: 'Gulf Return / Other Country Return', type: 'select', required: false, system: true, options: ['Yes', 'No'] },
   { key: 'englishLevel', label: 'English Language Level', type: 'select', required: false, system: true, options: ENGLISH_LEVELS },
-  { key: 'workExperience', label: 'Work Experience (कितने साल और कहाँ-कहाँ काम किया है)', type: 'textarea', required: false, system: true, options: [] },
+  { key: 'workExperience', label: 'Work Experience (Years और कहां काम किया है)', type: 'textarea', required: false, system: true, options: [] },
   { key: 'preferredCountryBudget', label: 'Preferred Country and Budget – Note', type: 'textarea', required: false, system: true, options: [] }
 ];
 

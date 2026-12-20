@@ -7,10 +7,10 @@ import {
   AVAILABILITY_OPTIONS, QUEUE_LABELS
 } from './constants.js';
 
-export default function CandidateRegForm() {
+export default function CandidateRegForm({ initialMode = 'full' }) {
   const { user, notify, whatsappChannelUrl } = useContext(AppCtx);
   const [formDef, setFormDef] = useState(null);
-  const [mode, setMode] = useState('full'); // 'full' | 'inquiry_only'
+  const [mode, setMode] = useState(initialMode);
   const [vals, setVals] = useState({
     leadSource: 'Direct Phone Calls',
     passportAvailable: 'Yes',
@@ -18,7 +18,7 @@ export default function CandidateRegForm() {
     availability: 'Immediately Available',
     isOldDatabase: false,
     initialTechStatus: 'Answered',
-    initialDecisionStatus: 'Interested',
+    initialDecisionStatus: initialMode === 'full' ? 'Interested' : '',
     initialNotInterestedReason: '',
     initialRemarks: '',
     nextFollowUpDate: '',
@@ -30,6 +30,7 @@ export default function CandidateRegForm() {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState(null);
 
+  useEffect(() => { setMode(initialMode); }, [initialMode]);
   useEffect(() => {
     api('/forms/candidate_registration').then(setFormDef).catch((e) => notify(e.message, 'error'));
   }, [notify]);
@@ -44,9 +45,7 @@ export default function CandidateRegForm() {
         const res = await api(`/candidates/check-phone?phone=${encodeURIComponent(raw)}`);
         setDup(res.exists ? res.candidate : null);
       } catch { setDup(null); }
-    } else {
-      setDup(null);
-    }
+    } else setDup(null);
   };
 
   const openWhatsAppChannel = () => {
@@ -67,36 +66,22 @@ export default function CandidateRegForm() {
     }
     setSaving(true);
     try {
-      const payload = {
-        ...vals,
-        registrationType: mode,
-        customData
-      };
-      const res = await api('/candidates', { method: 'POST', body: payload });
+      const res = await api('/candidates', { method: 'POST', body: { ...vals, registrationType: mode, customData } });
       setResult(res);
       notify(`Candidate ${res.candidate.crmId} saved!`);
       setVals({
-        leadSource: vals.leadSource,
-        passportAvailable: 'Yes',
-        gulfReturn: 'No',
-        availability: 'Immediately Available',
-        isOldDatabase: false,
-        initialTechStatus: 'Answered',
-        initialDecisionStatus: 'Interested',
-        initialNotInterestedReason: '',
-        initialRemarks: '',
-        nextFollowUpDate: '',
-        whatsappLinkSent: false,
-        whatsappRemark: ''
+        leadSource: vals.leadSource, passportAvailable: 'Yes', gulfReturn: 'No',
+        availability: 'Immediately Available', isOldDatabase: false,
+        initialTechStatus: 'Answered', initialDecisionStatus: mode === 'full' ? 'Interested' : '',
+        initialNotInterestedReason: '', initialRemarks: '', nextFollowUpDate: '',
+        whatsappLinkSent: false, whatsappRemark: ''
       });
       setCustomData({});
       setDup(null);
     } catch (err) {
       if (err.status === 409 && err.data?.duplicate) setDup(err.data.duplicate);
       notify(err.message, 'error');
-    } finally {
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   };
 
   const activeFields = (formDef?.fields || []).filter((f) => f.active !== false);
@@ -106,18 +91,19 @@ export default function CandidateRegForm() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 flex items-center gap-2">
-            <UserPlus className="w-5 h-5 text-blue-900" /> {formDef?.title || 'New Candidate Registration Form'}
+            <UserPlus className="w-5 h-5 text-blue-900" />
+            {mode === 'full' ? (formDef?.title || 'Full Candidate Registration Form') : 'Quick Inquiry Only'}
           </h2>
-          <p className="text-xs text-slate-500">Staff auto-filled: <b>{user.name}</b> · Automatic Job Demand Matching enabled</p>
+          <p className="text-xs text-slate-500">Staff auto-filled: <b>{user.name}</b> · Date & Time auto-saved · Round-Robin Demand Matching active</p>
         </div>
         <div className="flex gap-2 bg-white p-1 rounded-lg border border-slate-200">
           <button type="button" onClick={() => setMode('full')}
             className={`px-3 py-1.5 rounded text-xs font-semibold ${mode === 'full' ? 'bg-blue-900 text-white' : 'text-slate-600'}`}>
-            Full Candidate Registration
+            Option 1: Full Registration
           </button>
           <button type="button" onClick={() => setMode('inquiry_only')}
             className={`px-3 py-1.5 rounded text-xs font-semibold ${mode === 'inquiry_only' ? 'bg-amber-600 text-white' : 'text-slate-600'}`}>
-            Quick Inquiry Only
+            Option 2: Quick Inquiry Only
           </button>
         </div>
       </div>
@@ -129,15 +115,18 @@ export default function CandidateRegForm() {
               <CheckCircle2 className="w-5 h-5 text-emerald-600" />
               Saved: {result.candidate.name} ({result.candidate.crmId})
             </div>
-            <Btn variant="light" onClick={() => go(`/candidate/${result.candidate._id}`)}>
-              Open Master Profile <ExternalLink className="w-3.5 h-3.5" />
-            </Btn>
+            {user.role !== 'new_lead_telecaller' && (
+              <Btn variant="light" onClick={() => go(`/candidate/${result.candidate._id}`)}>
+                Open Profile <ExternalLink className="w-3.5 h-3.5" />
+              </Btn>
+            )}
           </div>
           <p className="text-xs text-emerald-800">
             <b>Automatic Routing:</b> <Badge tone={result.routedQueue === 'demand_calling' ? 'green' : 'blue'}>{QUEUE_LABELS[result.routedQueue] || result.routedQueue}</Badge>
+            {result.assignedCaller && <> · Round-Robin Assigned to: <b>{result.assignedCaller}</b></>}
             {result.matchedDemands?.length > 0
-              ? ` — Matched ${result.matchedDemands.length} Active Demand(s): ${result.matchedDemands.map((d) => `${d.demandCode} ${d.trade} (${d.country})`).join(', ')}`
-              : ' — Is trade ki koi Active Demand nahi hai, isliye Candidate Relationship Officer Queue me bheja gaya.'}
+              ? ` — Active Demand(s): ${result.matchedDemands.map((d) => `${d.demandCode} ${d.trade} (${d.country})`).join(', ')}`
+              : result.routedQueue === 'relationship' ? ' — No Active Demand for this trade → Routed to Candidate Relationship Officer.' : ''}
           </p>
         </div>
       )}
@@ -151,13 +140,15 @@ export default function CandidateRegForm() {
               <p>{dup.name} ({dup.crmId}) · Trade: {dup.trade || '—'} · Registered by {dup.registeredByName} on {fmtDateTime(dup.createdAt)}</p>
             </div>
           </div>
-          <Btn variant="danger" onClick={() => go(`/candidate/${dup._id}`)}>Open Existing Profile</Btn>
+          {user.role !== 'new_lead_telecaller' && (
+            <Btn variant="danger" onClick={() => go(`/candidate/${dup._id}`)}>Open Existing Profile</Btn>
+          )}
         </div>
       )}
 
       <form onSubmit={submit} className="space-y-4">
-        <Card title="1. Lead Source & Auto-Captured Staff Details">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <Card title="1. Auto-Captured Staff & Lead Source">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
               <label className="block font-semibold text-slate-600 mb-1">Staff (Automatic)</label>
               <input value={user.name} disabled className="w-full border rounded-lg p-2 bg-slate-100 text-slate-700 font-semibold" />
@@ -168,16 +159,10 @@ export default function CandidateRegForm() {
                 {LEAD_SOURCES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
-            <div className="flex items-end">
-              <label className="flex items-center gap-2 border rounded-lg p-2 w-full bg-slate-50 cursor-pointer">
-                <input type="checkbox" checked={!!vals.isOldDatabase} onChange={(e) => setField('isOldDatabase', e.target.checked)} />
-                <span className="font-semibold text-slate-700">Mark as Old Database Entry</span>
-              </label>
-            </div>
           </div>
         </Card>
 
-        <Card title={mode === 'full' ? '2. Candidate Registration Details (Google Form Structure)' : '2. Quick Inquiry Details'}>
+        <Card title={mode === 'full' ? '2. Full Candidate Registration Details' : '2. Quick Inquiry Details'}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             {activeFields.map((f) => {
               if (f.key === 'staff') return null;
@@ -231,7 +216,7 @@ export default function CandidateRegForm() {
           </div>
         </Card>
 
-        <Card title="3. First Call Status & WhatsApp Channel Link">
+        <Card title="3. Call Status & WhatsApp Channel Link Tracking">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Technical Call Status</label>
@@ -240,15 +225,15 @@ export default function CandidateRegForm() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Candidate Decision Status</label>
+              <label className="block font-semibold text-slate-700 mb-1">Candidate Decision</label>
               <select value={vals.initialDecisionStatus} onChange={(e) => setField('initialDecisionStatus', e.target.value)} className="w-full border rounded-lg p-2 bg-white">
                 <option value="">-- Optional --</option>
                 {DECISION_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Next Follow-up Date</label>
-              <input type="date" value={vals.nextFollowUpDate} onChange={(e) => setField('nextFollowUpDate', e.target.value)} className="w-full border rounded-lg p-2" />
+              <label className="block font-semibold text-slate-700 mb-1">Remarks</label>
+              <input value={vals.initialRemarks} onChange={(e) => setField('initialRemarks', e.target.value)} placeholder="Short call remark..." className="w-full border rounded-lg p-2" />
             </div>
             {vals.initialDecisionStatus === 'Not Interested' && (
               <div className="sm:col-span-3">
@@ -259,10 +244,6 @@ export default function CandidateRegForm() {
                 </select>
               </div>
             )}
-            <div className="sm:col-span-3">
-              <label className="block font-semibold text-slate-700 mb-1">Call Remarks</label>
-              <input value={vals.initialRemarks} onChange={(e) => setField('initialRemarks', e.target.value)} placeholder="Short call summary..." className="w-full border rounded-lg p-2" />
-            </div>
           </div>
 
           <div className="mt-4 pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -277,14 +258,14 @@ export default function CandidateRegForm() {
             </div>
             {!vals.whatsappLinkSent && (
               <input value={vals.whatsappRemark} onChange={(e) => setField('whatsappRemark', e.target.value)}
-                placeholder="Remark if WhatsApp link not sent..." className="border rounded-lg p-1.5 w-full sm:w-64" />
+                placeholder="Not Sent Remark (required if not sent)..." className="border rounded-lg p-1.5 w-full sm:w-72" />
             )}
           </div>
         </Card>
 
-        <div className="flex justify-end gap-2">
+        <div className="flex justify-end">
           <Btn type="submit" disabled={saving || !!dup} className="px-6 py-2.5">
-            {saving ? 'Saving…' : mode === 'full' ? 'Save & Auto-Match Demand' : 'Save Inquiry Record'}
+            {saving ? 'Saving…' : mode === 'full' ? 'Save Candidate & Auto-Match' : 'Save Quick Inquiry'}
           </Btn>
         </div>
       </form>

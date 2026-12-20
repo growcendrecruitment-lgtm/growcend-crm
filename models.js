@@ -7,7 +7,7 @@ import {
 const { Schema } = mongoose;
 const str = { type: String, trim: true, default: '' };
 
-// ---------- Counter for unique IDs (FIM-2026-0001, DEM-2026-001) ----------
+// ---------- Counter for unique IDs & Round-Robin Distribution ----------
 const counterSchema = new Schema({ _id: String, seq: { type: Number, default: 0 } });
 export const Counter = mongoose.models.Counter || mongoose.model('Counter', counterSchema);
 export async function nextSeq(key) {
@@ -15,20 +15,19 @@ export async function nextSeq(key) {
   return c.seq;
 }
 
-// ---------- 1. Users (Separate Login System + Role-Based Dashboards) ----------
+// ---------- 1. Users (Unlimited Dynamic User Management) ----------
 const userSchema = new Schema({
   username: { type: String, required: true, unique: true, lowercase: true, trim: true },
   password: { type: String, required: true },
   name: { type: String, required: true, trim: true },
   role: { type: String, enum: ROLES, required: true },
-  callingPriority: { type: String, enum: ['new_leads', 'old_database', 'balanced'], default: 'balanced' },
   phone: str,
-  extension: str, // Future Cloud Telephony extension support
+  extension: str,
   active: { type: Boolean, default: true }
 }, { timestamps: true });
 export const User = mongoose.models.User || mongoose.model('User', userSchema);
 
-// ---------- 2. Dynamic Editable Forms (Section 4 & 15) ----------
+// ---------- 2. Dynamic Editable Forms ----------
 const formFieldSchema = new Schema({
   key: { type: String, required: true, trim: true },
   label: { type: String, required: true, trim: true },
@@ -61,19 +60,19 @@ export async function ensureDefaultForms() {
   if (!reg) {
     reg = await FormConfig.create({
       slug: 'candidate_registration',
-      title: 'New Candidate Registration Form',
-      description: 'Flycend International Manpower — Master Candidate Registration Form (Editable by Editor/Admin)',
+      title: 'Full Candidate Registration Form',
+      description: 'Flycend International Manpower — Master Candidate Registration Form',
       fields: DEFAULT_REGISTRATION_FIELDS
     });
   }
   return reg;
 }
 
-// ---------- 3. Job Demands (Section 14) ----------
+// ---------- 3. Job Demands ----------
 const jobDemandSchema = new Schema({
   demandCode: { type: String, unique: true, index: true },
   country: { type: String, required: true, trim: true },
-  employerName: str, // Confidential: hidden from general telecallers
+  employerName: str,
   trade: { type: String, required: true, trim: true, index: true },
   vacancies: { type: Number, default: 1 },
   salary: str,
@@ -87,7 +86,7 @@ const jobDemandSchema = new Schema({
   serviceCharge: str,
   ticketIncluded: { type: String, default: 'Ticket Included' },
   otherCandidateTerms: str,
-  confidentialNotes: str, // B2B / employer-side cost info (hidden from telecallers)
+  confidentialNotes: str,
   openDate: Date,
   closeDate: Date,
   status: { type: String, enum: DEMAND_STATUSES, default: 'Active', index: true },
@@ -97,18 +96,18 @@ const jobDemandSchema = new Schema({
 }, { timestamps: true });
 export const JobDemand = mongoose.models.JobDemand || mongoose.model('JobDemand', jobDemandSchema);
 
-// ---------- 4. Candidate Master Profile (Section 4, 5, 6, 9) ----------
+// ---------- 4. Candidate Master Profile ----------
 const candidateSchema = new Schema({
   crmId: { type: String, unique: true, index: true },
   registrationType: { type: String, enum: ['full', 'inquiry_only'], default: 'full' },
   leadSource: { type: String, enum: LEAD_SOURCES, default: 'Direct Phone Calls' },
 
   // Existing Google Form fields
-  staffName: str, // Auto-filled from logged-in employee
+  staffName: str,
   passportAvailable: { type: String, enum: ['Yes', 'No', ''], default: '' },
   name: { type: String, required: true, trim: true },
-  phone: { type: String, required: true, unique: true, index: true }, // Duplicate protection
-  address: str, // State / City
+  phone: { type: String, required: true, unique: true, index: true },
+  address: str,
   education: str,
   age: Number,
   trade: { type: String, trim: true, default: '', index: true },
@@ -123,9 +122,9 @@ const candidateSchema = new Schema({
   availability: { type: String, default: 'Immediately Available' },
   experienceYears: Number,
   skills: str,
-  customData: { type: Schema.Types.Mixed, default: {} }, // For Editor-added dynamic fields
+  customData: { type: Schema.Types.Mixed, default: {} },
 
-  // Section 5 — WhatsApp Channel Link tracking
+  // WhatsApp Channel Link tracking
   whatsappChannel: {
     sent: { type: Boolean, default: false },
     sentAt: Date,
@@ -134,26 +133,50 @@ const candidateSchema = new Schema({
     remark: str
   },
 
-  // Section 6 — Queue & Automatic Matching
+  // Queue & Automatic Matching
   queue: {
     type: String,
     enum: ['demand_calling', 'relationship', 'counsellor', 'followup', 'inquiry'],
     default: 'relationship',
     index: true
   },
+  // CRO Split: 'demand_not_interested' (Option 1) vs 'no_matching_demand' (Option 2)
+  croCategory: {
+    type: String,
+    enum: ['', 'demand_not_interested', 'no_matching_demand'],
+    default: '',
+    index: true
+  },
   matchedDemandIds: [{ type: Schema.Types.ObjectId, ref: 'JobDemand' }],
   isOldDatabase: { type: Boolean, default: false, index: true },
 
-  // Assignments
+  // Round-Robin Assignment to Job Demand Caller (no duplicate assignment)
+  assignedDemandTelecaller: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+  assignedDemandTelecallerName: str,
+  assignedDemandTelecallerAt: Date,
+
+  // Active Job Demand Not Interested Tracking (for CRO Option 1)
+  rejectedDemand: { type: Schema.Types.ObjectId, ref: 'JobDemand' },
+  rejectedDemandCode: str,
+  rejectedDemandCountry: str,
+  rejectedDemandTrade: str,
+  rejectedByCallerName: str,
+  rejectedReason: str,
+  rejectedRemarks: str,
+  rejectedAt: Date,
+
+  // CRO 7-day Follow-up Tracking
+  croFollowUpStatus: { type: String, enum: ['', 'pending', 'completed'], default: '' },
+  croLastFollowUpCompletedAt: Date,
+  croLastFollowUpByName: str,
+
+  // Registration & Counsellor Assignments
   registeredBy: { type: Schema.Types.ObjectId, ref: 'User' },
   registeredByName: str,
   registeredAt: { type: Date, default: Date.now },
   assignedCRO: { type: Schema.Types.ObjectId, ref: 'User' },
   assignedCROName: str,
-  assignedDemandTelecaller: { type: Schema.Types.ObjectId, ref: 'User' },
-  assignedDemandTelecallerName: str,
 
-  // Section 11 — Counsellor Assignment
   assignedCounsellor: { type: Schema.Types.ObjectId, ref: 'User' },
   assignedCounsellorName: str,
   assignedCounsellorAt: Date,
@@ -162,14 +185,13 @@ const candidateSchema = new Schema({
   assignedDemand: { type: Schema.Types.ObjectId, ref: 'JobDemand' },
   assignedDemandLabel: str,
 
-  // Section 12 — Counsellor Return to Telecaller Follow-up
   followUpReturnedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   followUpReturnedByName: str,
   followUpReturnReason: str,
   followUpReturnRemark: str,
   followUpReturnedAt: Date,
 
-  // Latest Call Status Snapshots (full history lives in CallRecord)
+  // Latest Call Status Snapshots
   latestTechStatus: str,
   latestDecisionStatus: str,
   latestNotInterestedReason: str,
@@ -182,7 +204,7 @@ const candidateSchema = new Schema({
 candidateSchema.index({ name: 'text', phone: 'text', trade: 'text', address: 'text', specialization: 'text', preferredCountryBudget: 'text' });
 export const Candidate = mongoose.models.Candidate || mongoose.model('Candidate', candidateSchema);
 
-// ---------- 5. Candidate Calling History (Section 9, 10, 12) ----------
+// ---------- 5. Candidate Calling History ----------
 const callRecordSchema = new Schema({
   candidate: { type: Schema.Types.ObjectId, ref: 'Candidate', required: true, index: true },
   demand: { type: Schema.Types.ObjectId, ref: 'JobDemand', index: true },
@@ -206,7 +228,7 @@ const callRecordSchema = new Schema({
 }, { timestamps: true });
 export const CallRecord = mongoose.models.CallRecord || mongoose.model('CallRecord', callRecordSchema);
 
-// ---------- 6. WhatsApp Message Logs (Section 18 & 20.1) ----------
+// ---------- 6. WhatsApp Message Logs ----------
 const whatsappLogSchema = new Schema({
   candidate: { type: Schema.Types.ObjectId, ref: 'Candidate', index: true },
   phone: str,
@@ -220,7 +242,7 @@ const whatsappLogSchema = new Schema({
 }, { timestamps: true });
 export const WhatsAppLog = mongoose.models.WhatsAppLog || mongoose.model('WhatsAppLog', whatsappLogSchema);
 
-// ---------- 7. Activity Logs (Section 21) ----------
+// ---------- 7. Activity Logs ----------
 const activityLogSchema = new Schema({
   action: { type: String, required: true },
   entityType: { type: String, required: true },
@@ -232,7 +254,7 @@ const activityLogSchema = new Schema({
 }, { timestamps: true });
 export const ActivityLog = mongoose.models.ActivityLog || mongoose.model('ActivityLog', activityLogSchema);
 
-// ---------- 8. Integration & System Settings (Section 20.3) ----------
+// ---------- 8. Integration & System Settings ----------
 const settingsSchema = new Schema({
   _id: { type: String, default: 'main' },
   company: {
