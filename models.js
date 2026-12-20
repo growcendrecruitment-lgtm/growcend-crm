@@ -1,278 +1,260 @@
 import mongoose from 'mongoose';
-import { ROLES, STATUSES, AGENT_STATUS, DEMAND_STATUS, INTERVIEW_STATUS, SELECTION_STATUS } from './constants.js';
+import {
+  ROLES, LEAD_SOURCES, DEMAND_STATUSES, TECH_CALL_STATUSES,
+  DEFAULT_REGISTRATION_FIELDS
+} from './constants.js';
 
 const { Schema } = mongoose;
 const str = { type: String, trim: true, default: '' };
 
-// ---------- User ----------
+// ---------- Counter for unique IDs (FIM-2026-0001, DEM-2026-001) ----------
+const counterSchema = new Schema({ _id: String, seq: { type: Number, default: 0 } });
+export const Counter = mongoose.models.Counter || mongoose.model('Counter', counterSchema);
+export async function nextSeq(key) {
+  const c = await Counter.findByIdAndUpdate(key, { $inc: { seq: 1 } }, { upsert: true, new: true });
+  return c.seq;
+}
+
+// ---------- 1. Users (Separate Login System + Role-Based Dashboards) ----------
 const userSchema = new Schema({
-  username: { type: String, required: true, unique: true, trim: true, lowercase: true },
+  username: { type: String, required: true, unique: true, lowercase: true, trim: true },
   password: { type: String, required: true },
   name: { type: String, required: true, trim: true },
-  role: { type: String, required: true, enum: ROLES },
-  department: { type: String, required: true, trim: true },
+  role: { type: String, enum: ROLES, required: true },
+  callingPriority: { type: String, enum: ['new_leads', 'old_database', 'balanced'], default: 'balanced' },
+  phone: str,
+  extension: str, // Future Cloud Telephony extension support
   active: { type: Boolean, default: true }
 }, { timestamps: true });
 export const User = mongoose.models.User || mongoose.model('User', userSchema);
 
-// ---------- Counter (auto numbers: GC-1001, invoice numbers) ----------
-const counterSchema = new Schema({ _id: String, seq: { type: Number, default: 0 } });
-export const Counter = mongoose.models.Counter || mongoose.model('Counter', counterSchema);
-export async function nextSeq(key, start = 0) {
-  const c = await Counter.findByIdAndUpdate(key, { $inc: { seq: 1 } }, { new: true, upsert: true });
-  return start + c.seq;
+// ---------- 2. Dynamic Editable Forms (Section 4 & 15) ----------
+const formFieldSchema = new Schema({
+  key: { type: String, required: true, trim: true },
+  label: { type: String, required: true, trim: true },
+  type: { type: String, enum: ['text', 'textarea', 'number', 'select', 'phone', 'date', 'auto_staff'], default: 'text' },
+  required: { type: Boolean, default: false },
+  system: { type: Boolean, default: false },
+  options: { type: [String], default: [] },
+  active: { type: Boolean, default: true }
+}, { _id: false });
+
+const editHistorySchema = new Schema({
+  editedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  editedByName: str,
+  summary: str,
+  editedAt: { type: Date, default: Date.now }
+}, { _id: false });
+
+const formConfigSchema = new Schema({
+  slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  title: { type: String, required: true, trim: true },
+  description: str,
+  fields: { type: [formFieldSchema], default: [] },
+  active: { type: Boolean, default: true },
+  editHistory: { type: [editHistorySchema], default: [] }
+}, { timestamps: true });
+export const FormConfig = mongoose.models.FormConfig || mongoose.model('FormConfig', formConfigSchema);
+
+export async function ensureDefaultForms() {
+  let reg = await FormConfig.findOne({ slug: 'candidate_registration' });
+  if (!reg) {
+    reg = await FormConfig.create({
+      slug: 'candidate_registration',
+      title: 'New Candidate Registration Form',
+      description: 'Flycend International Manpower — Master Candidate Registration Form (Editable by Editor/Admin)',
+      fields: DEFAULT_REGISTRATION_FIELDS
+    });
+  }
+  return reg;
 }
 
-// ---------- Candidate (stored in "leads" collection) ----------
-const followupSchema = new Schema({
-  note: str, outcome: str, nextDate: Date, system: { type: Boolean, default: false },
-  by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: str, at: { type: Date, default: Date.now }
-});
-
-const leadSchema = new Schema({
-  leadId: { type: String, unique: true },
-
-  // Personal
-  name: { type: String, required: true, trim: true },
-  fatherName: str,
-  dob: Date,
-  gender: str,
-  maritalStatus: str,
-  spouseName: str,
-  childrenCount: Number,
-  nationality: { type: String, trim: true, default: 'Indian' },
-
-  // Contact
-  phone: { type: String, required: true, trim: true },
-  altPhone: str,
-  whatsapp: str,
-  email: { type: String, trim: true, lowercase: true, default: '' },
-
-  // Address
-  address: {
-    line: str, city: str, district: str, state: str, pincode: str
-  },
-
-  // IDs
-  aadhaarNo: str,
-  panNo: str,
-  passport: {
-    number: str, issueDate: Date, expiryDate: Date, issuePlace: str, ecr: str
-  },
-
-  // Education & skills
-  qualification: str,
-  trade: str,
-  experienceYears: Number,
-  experienceDetails: str,
-  englishLevel: str,
-
-  // Requirement
-  serviceType: { type: String, trim: true, default: 'Overseas Job Placement' },
-  country: str,
-  job: str,
-  expectedSalary: str,
-
-  // Process
-  employer: { name: str, country: str, jobTitle: str, salary: str, offerDate: Date },
-  visa: { type: str, applicationNo: str, status: str, appliedOn: Date, approvedOn: Date, expiryDate: Date },
-  medical: { status: str, date: Date, center: str },
-  pcc: { status: str, date: Date },
-  travel: { date: Date, airline: str, ticketNo: str, from: str, to: str },
-
-  // Sales
-  source: { type: String, trim: true, default: 'Telecalling' },
-  referredBy: str,
-  assignedTo: { type: Schema.Types.ObjectId, ref: 'User' },
-  docAssignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null }, // Documentation staff handling the file
-  status: { type: String, enum: STATUSES, default: 'New Lead' },
-  nextFollowUp: Date,
-  notes: str,
-  followups: [followupSchema],
-
-  // Money (paidAmount is auto-updated from payments)
-  packageAmount: { type: Number, default: 0 },
-  paidAmount: { type: Number, default: 0 },
-
-  createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
-  createdByName: str
-}, { timestamps: true });
-
-leadSchema.index({ createdAt: -1 });
-leadSchema.index({ status: 1, createdAt: -1 });
-leadSchema.index({ phone: 1 });
-leadSchema.index({ createdBy: 1 });
-leadSchema.index({ assignedTo: 1 });
-leadSchema.index({ docAssignedTo: 1 });
-leadSchema.index({ nextFollowUp: 1 });
-leadSchema.index({ 'address.pincode': 1 });
-
-leadSchema.pre('save', async function (next) {
-  if (!this.leadId) { const n = await nextSeq('lead'); this.leadId = `GC-${n < 1000 ? n + 1000 : n}`; }
-  next();
-});
-export const Lead = mongoose.models.Lead || mongoose.model('Lead', leadSchema);
-
-// ---------- Documents (file itself lives in GridFS) ----------
-const docSchema = new Schema({
-  lead: { type: Schema.Types.ObjectId, ref: 'Lead', required: true, index: true },
-  type: { type: String, required: true },
-  filename: str,
-  contentType: str,
-  size: Number,
-  fileId: Schema.Types.ObjectId,
-  store: { type: String, default: 'main' }, // 'main' DB or separate 'files' DB
-  uploadedBy: { type: Schema.Types.ObjectId, ref: 'User' },
-  uploadedByName: str
-}, { timestamps: true });
-export const DocFile = mongoose.models.DocFile || mongoose.model('DocFile', docSchema);
-
-// ---------- Payments / Invoices ----------
-const paymentSchema = new Schema({
-  lead: { type: Schema.Types.ObjectId, ref: 'Lead', required: true, index: true },
-  invoiceNo: { type: String, unique: true },
-  date: { type: Date, default: Date.now },
-  amount: { type: Number, required: true, min: 1 },
-  mode: str,
-  reference: str,
-  purpose: str,
-  description: str,
-  gst: {
-    applied: { type: Boolean, default: false },
-    rate: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number
-  },
-  billTo: { name: str, phone: str, address: str, state: str, pincode: str, passportNo: str, leadId: str },
-  cancelled: { type: Boolean, default: false },
-  cancelReason: str,
-  createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
-  createdByName: str
-}, { timestamps: true });
-paymentSchema.index({ date: -1 });
-export const Payment = mongoose.models.Payment || mongoose.model('Payment', paymentSchema);
-
-// ---------- B2B Agents (separate register — never mixed with candidates) ----------
-const agentNoteSchema = new Schema({
-  note: str, system: { type: Boolean, default: false },
-  by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: str, at: { type: Date, default: Date.now }
-});
-const agentSchema = new Schema({
-  agentId: { type: String, unique: true },
-  agentName: { type: String, required: true, trim: true },
-  companyName: str,
-  contactPerson: str,
-  phone: { type: String, required: true, trim: true },
-  whatsapp: str,
-  email: { type: String, trim: true, lowercase: true, default: '' },
-  country: { type: String, trim: true, default: 'India' },
-  city: str,
-  address: str,
-  agentType: str,
-  manpower: str,          // available manpower
-  jobCategories: str,     // interested job categories
-  expectedRate: str,
-  notes: str,             // telecaller notes
-  followUpDate: Date,
-  status: { type: String, enum: AGENT_STATUS, default: 'New Lead' },
-  active: { type: Boolean, default: true },
-  assignedTo: { type: Schema.Types.ObjectId, ref: 'User' }, // auto = Bittu (B2B Counsellor)
-  seenByB2B: { type: Boolean, default: false },              // notification for Bittu
-  history: [agentNoteSchema],
-  createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
-  createdByName: str
-}, { timestamps: true });
-agentSchema.index({ createdAt: -1 });
-agentSchema.index({ phone: 1 });
-agentSchema.index({ createdBy: 1 });
-agentSchema.pre('save', async function (next) {
-  if (!this.agentId) { const n = await nextSeq('agent'); this.agentId = `AG-${n + 1000}`; }
-  next();
-});
-export const Agent = mongoose.models.Agent || mongoose.model('Agent', agentSchema);
-
-// ---------- Job Demands (HR) ----------
-const commissionLine = { type: { type: String, enum: ['fixed', 'percent'], default: 'fixed' }, value: { type: Number, default: 0 } };
-const demandSchema = new Schema({
-  demandId: { type: String, unique: true },
+// ---------- 3. Job Demands (Section 14) ----------
+const jobDemandSchema = new Schema({
+  demandCode: { type: String, unique: true, index: true },
   country: { type: String, required: true, trim: true },
-  employerName: str,
-  recruitmentCompany: str,          // foreign recruitment company
-  agentName: str,
-  source: { type: String, trim: true, default: 'Direct Employer' },
-  contactPerson: str, employerEmail: { type: String, trim: true, lowercase: true, default: '' }, employerWhatsapp: str,
-  jobTitle: { type: String, required: true, trim: true },
-  vacancies: { type: Number, default: 0 },
-  salary: str, accommodation: str, food: str, workingHours: str, overtime: str,
-  experience: str, ageRequirement: str, qualification: str, contractDuration: str, requiredDocuments: str,
-  receivedDate: Date, closingDate: Date,
-  // money (HR / Director only)
-  rateFromEmployer: { type: Number, default: 0 },   // per candidate, ₹
-  rateAgreed: { type: Number, default: 0 },         // per candidate, ₹
-  paymentConditions: str,
-  expectedRevenue: { type: Number, default: 0 },
-  additionalCosts: { type: Number, default: 0 },
-  commission: {
-    counsellor: commissionLine, b2b: commissionLine, documentation: commissionLine, hr: commissionLine, other: commissionLine
-  },
-  status: { type: String, enum: DEMAND_STATUS, default: 'Open' },
-  notes: str,
-  assignments: [{
-    user: { type: Schema.Types.ObjectId, ref: 'User' }, userName: str, role: str,
-    rate: str,              // approved rate for this employee / B2B rate
-    target: { type: Number, default: 0 },
-    commission: { type: Number, default: 0 },
-    note: str, assignedAt: { type: Date, default: Date.now }
-  }],
-  files: [{ type: { type: String }, filename: str, contentType: str, size: Number, fileId: Schema.Types.ObjectId,
-    store: { type: String, default: 'main' }, uploadedByName: str, at: { type: Date, default: Date.now } }],
-  history: [{ note: str, by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: str, at: { type: Date, default: Date.now } }],
+  employerName: str, // Confidential: hidden from general telecallers
+  trade: { type: String, required: true, trim: true, index: true },
+  vacancies: { type: Number, default: 1 },
+  salary: str,
+  currency: { type: String, default: 'AED' },
+  jobProfile: str,
+  ageRequirement: str,
+  experienceRequirement: str,
+  qualification: str,
+  requiredSkills: str,
+  otherJobConditions: str,
+  serviceCharge: str,
+  ticketIncluded: { type: String, default: 'Ticket Included' },
+  otherCandidateTerms: str,
+  confidentialNotes: str, // B2B / employer-side cost info (hidden from telecallers)
+  openDate: Date,
+  closeDate: Date,
+  status: { type: String, enum: DEMAND_STATUSES, default: 'Active', index: true },
   createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
-  createdByName: str
+  createdByName: str,
+  editHistory: { type: [editHistorySchema], default: [] }
 }, { timestamps: true });
-demandSchema.index({ createdAt: -1 });
-demandSchema.index({ 'assignments.user': 1 });
-demandSchema.pre('save', async function (next) {
-  if (!this.demandId) { const n = await nextSeq('demand'); this.demandId = `DM-${n + 1000}`; }
-  next();
-});
-export const Demand = mongoose.models.Demand || mongoose.model('Demand', demandSchema);
+export const JobDemand = mongoose.models.JobDemand || mongoose.model('JobDemand', jobDemandSchema);
 
-// One row = one candidate submitted against one demand (never twice)
-const submissionSchema = new Schema({
-  demand: { type: Schema.Types.ObjectId, ref: 'Demand', required: true, index: true },
-  lead: { type: Schema.Types.ObjectId, ref: 'Lead', required: true, index: true },
-  leadId: str, candidateName: str, phone: str,
-  submittedBy: { type: Schema.Types.ObjectId, ref: 'User', index: true }, submittedByName: str, submittedByRole: str,
-  agentName: str,               // when Bittu submits a B2B agent's candidate
-  interviewStatus: { type: String, enum: INTERVIEW_STATUS, default: 'Not Scheduled' },
-  interviewDate: Date,
-  selectionStatus: { type: String, enum: SELECTION_STATUS, default: 'Pending' },
-  sentToEmployer: { type: Boolean, default: false },   // Candidate file sent to employer by email: Yes / No
-  sentDate: Date, sentTo: str, sentAttachments: str,
-  employerResponse: str,
-  remarks: str
+// ---------- 4. Candidate Master Profile (Section 4, 5, 6, 9) ----------
+const candidateSchema = new Schema({
+  crmId: { type: String, unique: true, index: true },
+  registrationType: { type: String, enum: ['full', 'inquiry_only'], default: 'full' },
+  leadSource: { type: String, enum: LEAD_SOURCES, default: 'Direct Phone Calls' },
+
+  // Existing Google Form fields
+  staffName: str, // Auto-filled from logged-in employee
+  passportAvailable: { type: String, enum: ['Yes', 'No', ''], default: '' },
+  name: { type: String, required: true, trim: true },
+  phone: { type: String, required: true, unique: true, index: true }, // Duplicate protection
+  address: str, // State / City
+  education: str,
+  age: Number,
+  trade: { type: String, trim: true, default: '', index: true },
+  specialization: str,
+  gulfReturn: { type: String, enum: ['Yes', 'No', ''], default: '' },
+  englishLevel: str,
+  workExperience: str,
+  preferredCountryBudget: str,
+
+  // Additional CRO / Matching fields
+  preferredCountry: str,
+  availability: { type: String, default: 'Immediately Available' },
+  experienceYears: Number,
+  skills: str,
+  customData: { type: Schema.Types.Mixed, default: {} }, // For Editor-added dynamic fields
+
+  // Section 5 — WhatsApp Channel Link tracking
+  whatsappChannel: {
+    sent: { type: Boolean, default: false },
+    sentAt: Date,
+    sentBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    sentByName: str,
+    remark: str
+  },
+
+  // Section 6 — Queue & Automatic Matching
+  queue: {
+    type: String,
+    enum: ['demand_calling', 'relationship', 'counsellor', 'followup', 'inquiry'],
+    default: 'relationship',
+    index: true
+  },
+  matchedDemandIds: [{ type: Schema.Types.ObjectId, ref: 'JobDemand' }],
+  isOldDatabase: { type: Boolean, default: false, index: true },
+
+  // Assignments
+  registeredBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  registeredByName: str,
+  registeredAt: { type: Date, default: Date.now },
+  assignedCRO: { type: Schema.Types.ObjectId, ref: 'User' },
+  assignedCROName: str,
+  assignedDemandTelecaller: { type: Schema.Types.ObjectId, ref: 'User' },
+  assignedDemandTelecallerName: str,
+
+  // Section 11 — Counsellor Assignment
+  assignedCounsellor: { type: Schema.Types.ObjectId, ref: 'User' },
+  assignedCounsellorName: str,
+  assignedCounsellorAt: Date,
+  assignedByTelecaller: { type: Schema.Types.ObjectId, ref: 'User' },
+  assignedByTelecallerName: str,
+  assignedDemand: { type: Schema.Types.ObjectId, ref: 'JobDemand' },
+  assignedDemandLabel: str,
+
+  // Section 12 — Counsellor Return to Telecaller Follow-up
+  followUpReturnedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  followUpReturnedByName: str,
+  followUpReturnReason: str,
+  followUpReturnRemark: str,
+  followUpReturnedAt: Date,
+
+  // Latest Call Status Snapshots (full history lives in CallRecord)
+  latestTechStatus: str,
+  latestDecisionStatus: str,
+  latestNotInterestedReason: str,
+  latestRemarks: str,
+  lastCalledAt: Date,
+  lastCalledByName: str,
+  nextFollowUpDate: { type: Date, index: true }
 }, { timestamps: true });
-submissionSchema.index({ demand: 1, lead: 1 }, { unique: true });
-export const Submission = mongoose.models.Submission || mongoose.model('Submission', submissionSchema);
 
-// ---------- Company settings (single document) ----------
+candidateSchema.index({ name: 'text', phone: 'text', trade: 'text', address: 'text', specialization: 'text', preferredCountryBudget: 'text' });
+export const Candidate = mongoose.models.Candidate || mongoose.model('Candidate', candidateSchema);
+
+// ---------- 5. Candidate Calling History (Section 9, 10, 12) ----------
+const callRecordSchema = new Schema({
+  candidate: { type: Schema.Types.ObjectId, ref: 'Candidate', required: true, index: true },
+  demand: { type: Schema.Types.ObjectId, ref: 'JobDemand', index: true },
+  demandLabel: str,
+  callType: { type: String, enum: ['manual', 'incoming', 'outgoing'], default: 'manual' },
+  techStatus: { type: String, enum: TECH_CALL_STATUSES, required: true },
+  decisionStatus: { type: String, default: '' },
+  notInterestedReason: str,
+  remarks: str,
+  durationSec: { type: Number, default: 0 },
+  nextFollowUpDate: Date,
+  assignmentSnapshot: str,
+  isFollowUpCall: { type: Boolean, default: false },
+  returnedByName: str,
+  returnReason: str,
+  employee: { type: Schema.Types.ObjectId, ref: 'User' },
+  employeeName: str,
+  employeeRole: str,
+  telephonyMeta: { type: Schema.Types.Mixed, default: null },
+  calledAt: { type: Date, default: Date.now, index: true }
+}, { timestamps: true });
+export const CallRecord = mongoose.models.CallRecord || mongoose.model('CallRecord', callRecordSchema);
+
+// ---------- 6. WhatsApp Message Logs (Section 18 & 20.1) ----------
+const whatsappLogSchema = new Schema({
+  candidate: { type: Schema.Types.ObjectId, ref: 'Candidate', index: true },
+  phone: str,
+  direction: { type: String, enum: ['outgoing', 'incoming'], default: 'outgoing' },
+  messageType: { type: String, enum: ['channel_link', 'template', 'text', 'notification'], default: 'channel_link' },
+  body: str,
+  deliveryStatus: { type: String, enum: ['manual_logged', 'sent', 'delivered', 'read', 'failed'], default: 'manual_logged' },
+  waMessageId: str,
+  employee: { type: Schema.Types.ObjectId, ref: 'User' },
+  employeeName: str
+}, { timestamps: true });
+export const WhatsAppLog = mongoose.models.WhatsAppLog || mongoose.model('WhatsAppLog', whatsappLogSchema);
+
+// ---------- 7. Activity Logs (Section 21) ----------
+const activityLogSchema = new Schema({
+  action: { type: String, required: true },
+  entityType: { type: String, required: true },
+  entityId: str,
+  summary: str,
+  employee: { type: Schema.Types.ObjectId, ref: 'User' },
+  employeeName: str,
+  employeeRole: str
+}, { timestamps: true });
+export const ActivityLog = mongoose.models.ActivityLog || mongoose.model('ActivityLog', activityLogSchema);
+
+// ---------- 8. Integration & System Settings (Section 20.3) ----------
 const settingsSchema = new Schema({
   _id: { type: String, default: 'main' },
   company: {
     name: { type: String, default: 'FLYCEND INTERNATIONAL MANPOWER' },
-    address: str, city: str, state: str, pincode: str,
-    phone: str, email: str, website: str, gstin: str, pan: str, cin: str, raLicense: str,
-    logo: { type: String, default: '' } // small image as data URL, printed on bills
+    crmTitle: { type: String, default: 'Flycend International Manpower CRM' },
+    whatsappChannelUrl: { type: String, default: '' }
   },
-  bank: { name: str, account: str, ifsc: str, branch: str, upi: str },
-  invoice: {
-    prefix: { type: String, default: 'GC' },
-    gstEnabled: { type: Boolean, default: true },
-    gstRate: { type: Number, default: 18 },
-    sac: { type: String, default: '998512' },
-    terms: { type: String, default: 'Fees once paid are subject to the terms of the service agreement signed by the candidate.\nThis is a computer generated invoice.' }
+  whatsappApi: {
+    enabled: { type: Boolean, default: false },
+    phoneNumberId: str,
+    businessAccountId: str,
+    verifyToken: str
+  },
+  cloudTelephony: {
+    enabled: { type: Boolean, default: false },
+    provider: { type: String, default: 'Not Configured' },
+    mainInquiryNumber: str,
+    routingMode: { type: String, enum: ['sequential', 'round_robin'], default: 'sequential' }
   }
 }, { timestamps: true });
 export const Settings = mongoose.models.Settings || mongoose.model('Settings', settingsSchema);
+
 export async function getSettings() {
   return (await Settings.findById('main')) || (await Settings.create({ _id: 'main' }));
 }
