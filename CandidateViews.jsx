@@ -255,6 +255,12 @@ export function CandidateDatabase({ defaultView = 'all', title = 'Central Candid
               {trades.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
           )}
+          {['job_demand_telecaller', 'relationship_officer', 'counsellor'].includes(user.role) && demands.length > 0 && (
+            <select value={f.demandId} onChange={(e) => { setF({ ...f, demandId: e.target.value }); setPage(1); }} className="border rounded-lg px-2.5 py-2 text-xs bg-white">
+              <option value="">All My Demands ({demands.length})</option>
+              {demands.map((d) => <option key={d._id} value={d._id}>{d.demandCode} – {d.trade} ({d.country})</option>)}
+            </select>
+          )}
         </div>
 
         {showFilters && user.role === 'super_admin' && (
@@ -397,6 +403,8 @@ export function CandidateProfile({ id }) {
     ]).then(([res, users, form]) => {
       setData(res);
       setCounsellors((users || []).filter((u) => u.role === 'counsellor'));
+      const defaultDemId = res.candidate.assignedDemand || (res.candidate.matchedDemandIds?.length === 1 ? res.candidate.matchedDemandIds[0]._id : '');
+      if (defaultDemId) setAssignForm((prev) => ({ ...prev, demandId: prev.demandId || defaultDemId }));
       const tf = form?.fields?.find((x) => x.key === 'trade');
       setTrades(tf?.options || []);
       setProfileForm({
@@ -450,9 +458,9 @@ export function CandidateProfile({ id }) {
   const assignCounsellor = async (e) => {
     e.preventDefault();
     try {
-      await api(`/candidates/${id}/assign-counsellor`, { method: 'POST', body: assignForm });
-      notify('Candidate assigned directly to Counsellor!');
-      setAssignForm({ counsellorId: '', demandId: '', remarks: '' });
+      const res = await api(`/candidates/${id}/assign-counsellor`, { method: 'POST', body: assignForm });
+      notify(`Candidate assigned to Counsellor: ${res.assignedCounsellor || 'Counsellor Queue'}!`);
+      setAssignForm({ counsellorId: '', demandId: assignForm.demandId, remarks: '' });
       load();
     } catch (err) { notify(err.message, 'error'); }
   };
@@ -641,20 +649,38 @@ export function CandidateProfile({ id }) {
             </Card>
           )}
           <Card title="Interested → Assign Directly to Counsellor">
-            <form onSubmit={assignCounsellor} className="space-y-2.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <select value={assignForm.counsellorId} onChange={(e) => setAssignForm({ ...assignForm, counsellorId: e.target.value })} className="border rounded-lg p-2 bg-white">
-                  <option value="">-- Any Counsellor --</option>
-                  {counsellors.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
-                </select>
-                <select value={assignForm.demandId} onChange={(e) => setAssignForm({ ...assignForm, demandId: e.target.value })} className="border rounded-lg p-2 bg-white">
-                  <option value="">-- Related Demand --</option>
-                  {(c.matchedDemandIds || []).map((d) => <option key={d._id} value={d._id}>{d.demandCode} – {d.trade}</option>)}
-                </select>
-              </div>
-              <input value={assignForm.remarks} onChange={(e) => setAssignForm({ ...assignForm, remarks: e.target.value })} placeholder="Assignment note..." className="w-full border rounded-lg p-2" />
-              <Btn type="submit" variant="success" className="w-full"><UserCheck className="w-4 h-4" /> Assign to Counsellor</Btn>
-            </form>
+            {(() => {
+              const selDem = (c.matchedDemandIds || []).find((d) => String(d._id) === String(assignForm.demandId));
+              const demAssignedIds = (selDem?.assignedCounsellors || []).map((x) => (typeof x === 'string' ? x : x?._id)).filter(Boolean);
+              const eligibleCounsellors = demAssignedIds.length > 0
+                ? counsellors.filter((u) => demAssignedIds.includes(String(u._id)))
+                : counsellors;
+              return (
+                <form onSubmit={assignCounsellor} className="space-y-2.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select value={assignForm.demandId} onChange={(e) => setAssignForm({ ...assignForm, demandId: e.target.value, counsellorId: '' })} className="border rounded-lg p-2 bg-white">
+                      <option value="">-- Related Demand --</option>
+                      {(c.matchedDemandIds || []).map((d) => <option key={d._id} value={d._id}>{d.demandCode} – {d.trade} ({d.country})</option>)}
+                    </select>
+                    <select value={assignForm.counsellorId} onChange={(e) => setAssignForm({ ...assignForm, counsellorId: e.target.value })} className="border rounded-lg p-2 bg-white">
+                      <option value="">
+                        {eligibleCounsellors.length === 1
+                          ? `Auto → ${eligibleCounsellors[0].name}`
+                          : `-- Auto Equal Split (${eligibleCounsellors.length} Counsellors) --`}
+                      </option>
+                      {eligibleCounsellors.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
+                    </select>
+                  </div>
+                  {demAssignedIds.length > 0 && (
+                    <p className="text-[11px] text-purple-800 bg-purple-50 border border-purple-200 rounded px-2 py-1">
+                      Is demand par sirf <b>{eligibleCounsellors.map((u) => u.name).join(', ') || 'assigned counsellor'}</b> ko access hai. Auto rakhne par barabar (Round-Robin) batega.
+                    </p>
+                  )}
+                  <input value={assignForm.remarks} onChange={(e) => setAssignForm({ ...assignForm, remarks: e.target.value })} placeholder="Assignment note..." className="w-full border rounded-lg p-2" />
+                  <Btn type="submit" variant="success" className="w-full"><UserCheck className="w-4 h-4" /> Assign to Counsellor</Btn>
+                </form>
+              );
+            })()}
           </Card>
 
           {(user.role === 'counsellor' || user.role === 'super_admin') && (

@@ -90,6 +90,10 @@ const jobDemandSchema = new Schema({
   openDate: Date,
   closeDate: Date,
   status: { type: String, enum: DEMAND_STATUSES, default: 'Active', index: true },
+  // Demand-Wise Multi-User & Many-to-Many Assignment (empty array = All Active users of that role)
+  assignedCallers: [{ type: Schema.Types.ObjectId, ref: 'User', index: true }],
+  assignedCROs: [{ type: Schema.Types.ObjectId, ref: 'User', index: true }],
+  assignedCounsellors: [{ type: Schema.Types.ObjectId, ref: 'User', index: true }],
   createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
   createdByName: str,
   editHistory: { type: [editHistorySchema], default: [] }

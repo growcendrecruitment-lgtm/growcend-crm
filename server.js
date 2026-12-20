@@ -78,17 +78,45 @@ function sanitizeDemandForUser(d, role) {
   return obj;
 }
 
-// ---------- AUTOMATIC ROUND-ROBIN DISTRIBUTION (JOB DEMAND CALLERS & CROs) ----------
-async function pickRoundRobinByRole(role, counterKey) {
-  const activeUsers = await User.find({ role, active: true })
-    .sort({ createdAt: 1, _id: 1 })
-    .lean();
+// ---------- AUTOMATIC ROUND-ROBIN DISTRIBUTION (DEMAND-WISE MULTI-USER & ALL ACTIVE) ----------
+function cleanIdArray(val) {
+  if (!Array.isArray(val)) return [];
+  const uniq = new Set();
+  for (const v of val) {
+    const id = typeof v === 'string' ? v : v?._id;
+    if (id && mongoose.Types.ObjectId.isValid(id)) uniq.add(String(id));
+  }
+  return Array.from(uniq);
+}
+
+async function pickRoundRobinByRole(role, counterKey, allowedUserIds = []) {
+  const query = { role, active: true };
+  const cleanIds = cleanIdArray(allowedUserIds);
+  if (cleanIds.length) query._id = { $in: cleanIds };
+  let activeUsers = await User.find(query).sort({ createdAt: 1, _id: 1 }).lean();
+  // Fallback to all active users of that role if specifically assigned users were deactivated
+  if (!activeUsers.length && cleanIds.length) {
+    activeUsers = await User.find({ role, active: true }).sort({ createdAt: 1, _id: 1 }).lean();
+  }
   if (!activeUsers.length) return null;
   const seq = await nextSeq(counterKey);
   return activeUsers[(seq - 1) % activeUsers.length];
 }
-const pickRoundRobinDemandCaller = () => pickRoundRobinByRole('job_demand_telecaller', 'round_robin_demand_caller');
-const pickRoundRobinCRO = () => pickRoundRobinByRole('relationship_officer', 'round_robin_cro');
+
+const ROLE_DEMAND_FIELD = {
+  job_demand_telecaller: 'assignedCallers',
+  relationship_officer: 'assignedCROs',
+  counsellor: 'assignedCounsellors'
+};
+
+async function pickDemandUser(demand, role) {
+  const field = ROLE_DEMAND_FIELD[role];
+  const allowedIds = demand && field ? cleanIdArray(demand[field]) : [];
+  const counterKey = demand && allowedIds.length
+    ? `rr_${role}_${demand._id}`
+    : `rr_${role}_all`;
+  return pickRoundRobinByRole(role, counterKey, allowedIds);
+}
 
 // ---------- AUTOMATIC JOB DEMAND MATCHING ENGINE ----------
 function computeSecondaryEligibility(candidate, demand) {
@@ -124,11 +152,19 @@ async function syncCandidateMatching(candidate, { isNewRegistration = false } = 
   // Do not pull candidates already assigned to Counsellor or explicitly sent to CRO as demand_not_interested
   if (candidate.queue !== 'counsellor' && candidate.croCategory !== 'demand_not_interested') {
     if (matchedIds.length > 0) {
+      const primaryDemand = activeDemands[0];
+      const allowedCallers = cleanIdArray(primaryDemand?.assignedCallers);
       candidate.queue = 'demand_calling';
       candidate.croCategory = '';
-      // Round-Robin assign ONLY if not already assigned to an active Job Demand Caller (prevents duplicate assignment)
-      if (!candidate.assignedDemandTelecaller && (isNewRegistration || !candidate.isOldDatabase)) {
-        const caller = await pickRoundRobinDemandCaller();
+      if (!candidate.assignedDemand && primaryDemand) {
+        candidate.assignedDemand = primaryDemand._id;
+        candidate.assignedDemandLabel = `${primaryDemand.demandCode} – ${primaryDemand.trade} (${primaryDemand.country})`;
+      }
+      const needsReassign =
+        !candidate.assignedDemandTelecaller ||
+        (allowedCallers.length > 0 && !allowedCallers.includes(String(candidate.assignedDemandTelecaller)) && !candidate.lastCalledAt);
+      if (needsReassign && (isNewRegistration || !candidate.isOldDatabase)) {
+        const caller = await pickDemandUser(primaryDemand, 'job_demand_telecaller');
         if (caller) {
           candidate.assignedDemandTelecaller = caller._id;
           candidate.assignedDemandTelecallerName = caller.name;
@@ -139,7 +175,7 @@ async function syncCandidateMatching(candidate, { isNewRegistration = false } = 
       candidate.queue = 'relationship';
       candidate.croCategory = 'no_matching_demand';
       if (!candidate.assignedCRO) {
-        const cro = await pickRoundRobinCRO();
+        const cro = await pickDemandUser(null, 'relationship_officer');
         if (cro) {
           candidate.assignedCRO = cro._id;
           candidate.assignedCROName = cro.name;
@@ -159,8 +195,15 @@ async function syncCandidateMatching(candidate, { isNewRegistration = false } = 
 async function syncDatabaseForTrade(trade) {
   if (!trade || !String(trade).trim()) return { matchedCount: 0, movedToDemand: 0, movedToRelationship: 0 };
   const rx = new RegExp(`^${escapeRx(String(trade).trim())}$`, 'i');
-  const activeDemands = await JobDemand.find({ status: 'Active', trade: rx }).select('_id').lean();
+  const activeDemands = await JobDemand.find({ status: 'Active', trade: rx }).sort({ createdAt: -1 }).lean();
   const activeIds = activeDemands.map((d) => d._id);
+  const primaryDemand = activeDemands[0] || null;
+
+  const allCallersOpen = activeDemands.some((d) => !d.assignedCallers || d.assignedCallers.length === 0);
+  const allowedCallerUnion = new Set();
+  for (const d of activeDemands) {
+    for (const id of cleanIdArray(d.assignedCallers)) allowedCallerUnion.add(id);
+  }
 
   const candidates = await Candidate.find({ registrationType: 'full', trade: rx });
   let movedToDemand = 0;
@@ -169,19 +212,25 @@ async function syncDatabaseForTrade(trade) {
   for (const c of candidates) {
     c.matchedDemandIds = activeIds;
     if (c.queue !== 'counsellor' && c.croCategory !== 'demand_not_interested') {
-      if (activeIds.length > 0 && c.queue !== 'demand_calling') {
+      if (activeIds.length > 0) {
+        const wasDemand = c.queue === 'demand_calling';
         c.queue = 'demand_calling';
         c.croCategory = '';
-        if (!c.assignedDemandTelecaller) {
-          const caller = await pickRoundRobinDemandCaller();
+        if (!c.assignedDemand && primaryDemand) {
+          c.assignedDemand = primaryDemand._id;
+          c.assignedDemandLabel = `${primaryDemand.demandCode} – ${primaryDemand.trade} (${primaryDemand.country})`;
+        }
+        const callerMismatch = !allCallersOpen && c.assignedDemandTelecaller && !allowedCallerUnion.has(String(c.assignedDemandTelecaller)) && !c.lastCalledAt;
+        if (!c.assignedDemandTelecaller || callerMismatch) {
+          const caller = await pickDemandUser(primaryDemand, 'job_demand_telecaller');
           if (caller) { c.assignedDemandTelecaller = caller._id; c.assignedDemandTelecallerName = caller.name; c.assignedDemandTelecallerAt = new Date(); }
         }
-        movedToDemand++;
+        if (!wasDemand) movedToDemand++;
       } else if (activeIds.length === 0 && c.queue === 'demand_calling') {
         c.queue = 'relationship';
         c.croCategory = 'no_matching_demand';
         if (!c.assignedCRO) {
-          const cro = await pickRoundRobinCRO();
+          const cro = await pickDemandUser(null, 'relationship_officer');
           if (cro) { c.assignedCRO = cro._id; c.assignedCROName = cro.name; }
         }
         movedToRelationship++;
@@ -342,7 +391,22 @@ app.get('/api/demands', auth, wrap(async (req, res) => {
   if (req.query.status) q.status = req.query.status;
   if (req.query.trade) q.trade = new RegExp(`^${escapeRx(req.query.trade)}$`, 'i');
   if (req.query.country) q.country = new RegExp(escapeRx(req.query.country), 'i');
-  const demands = await JobDemand.find(q).sort({ status: 1, createdAt: -1 });
+
+  // Demand-Wise Strict Role Visibility (show only demands assigned to this user, or All Active demands)
+  const roleField = ROLE_DEMAND_FIELD[req.user.role];
+  if (roleField) {
+    q.$or = [
+      { [roleField]: { $size: 0 } },
+      { [roleField]: { $exists: false } },
+      { [roleField]: req.user._id }
+    ];
+  }
+
+  const demands = await JobDemand.find(q)
+    .populate('assignedCallers', 'name username active')
+    .populate('assignedCROs', 'name username active')
+    .populate('assignedCounsellors', 'name username active')
+    .sort({ status: 1, createdAt: -1 });
 
   // Count ALL matching Central Database candidates per trade (for Old Database Calling cards)
   const tradeCounts = await Candidate.aggregate([
@@ -383,6 +447,9 @@ app.post('/api/demands', auth, allow(CAN_MANAGE_DEMANDS), wrap(async (req, res) 
     openDate: b.openDate ? new Date(b.openDate) : new Date(),
     closeDate: b.closeDate ? new Date(b.closeDate) : undefined,
     status: DEMAND_STATUSES.includes(b.status) ? b.status : 'Active',
+    assignedCallers: cleanIdArray(b.assignedCallers),
+    assignedCROs: cleanIdArray(b.assignedCROs),
+    assignedCounsellors: cleanIdArray(b.assignedCounsellors),
     createdBy: req.user._id,
     createdByName: req.user.name,
     editHistory: [{ editedBy: req.user._id, editedByName: req.user.name, summary: `Created demand (${b.status || 'Active'})` }]
@@ -423,6 +490,16 @@ app.patch('/api/demands/:id', auth, allow(CAN_MANAGE_DEMANDS), wrap(async (req, 
   }
   if (req.body.openDate !== undefined) demand.openDate = req.body.openDate ? new Date(req.body.openDate) : undefined;
   if (req.body.closeDate !== undefined) demand.closeDate = req.body.closeDate ? new Date(req.body.closeDate) : undefined;
+  for (const [arrKey, label] of [['assignedCallers', 'Callers'], ['assignedCROs', 'CROs'], ['assignedCounsellors', 'Counsellors']]) {
+    if (req.body[arrKey] !== undefined) {
+      const nextIds = cleanIdArray(req.body[arrKey]);
+      const prevIds = (demand[arrKey] || []).map(String).sort().join(',');
+      if (prevIds !== [...nextIds].sort().join(',')) {
+        demand[arrKey] = nextIds;
+        changes.push(`${label}: ${nextIds.length ? `${nextIds.length} selected` : 'All Active'}`);
+      }
+    }
+  }
 
   const summary = changes.length ? changes.slice(0, 4).join('; ') : 'Updated demand details';
   demand.editHistory.unshift({ editedBy: req.user._id, editedByName: req.user.name, summary });
@@ -446,18 +523,20 @@ app.get('/api/candidates/check-phone', auth, wrap(async (req, res) => {
 app.get('/api/candidates/stats', auth, wrap(async (req, res) => {
   const todayStart = startOfTodayIST();
   const todayEnd = endOfTodayIST();
+  const croScope = req.user.role === 'relationship_officer' ? { assignedCRO: req.user._id } : {};
+  const counsellorScope = req.user.role === 'counsellor' ? { assignedCounsellor: req.user._id } : {};
   const [
     total, demandCalling, croNotInterested, croNoDemand, croPendingFollowUps, croCompletedFollowUps,
     myNewMatching, counsellor, activeDemands, myTodayCalls
   ] = await Promise.all([
     Candidate.countDocuments(),
     Candidate.countDocuments({ queue: 'demand_calling' }),
-    Candidate.countDocuments({ queue: 'relationship', croCategory: 'demand_not_interested' }),
-    Candidate.countDocuments({ queue: 'relationship', croCategory: { $ne: 'demand_not_interested' } }),
-    Candidate.countDocuments({ queue: 'relationship', croFollowUpStatus: 'pending', nextFollowUpDate: { $lte: todayEnd } }),
-    Candidate.countDocuments({ queue: 'relationship', croFollowUpStatus: 'completed' }),
+    Candidate.countDocuments({ ...croScope, queue: 'relationship', croCategory: 'demand_not_interested' }),
+    Candidate.countDocuments({ ...croScope, queue: 'relationship', croCategory: { $ne: 'demand_not_interested' } }),
+    Candidate.countDocuments({ ...croScope, queue: 'relationship', croFollowUpStatus: 'pending', nextFollowUpDate: { $lte: todayEnd } }),
+    Candidate.countDocuments({ ...croScope, queue: 'relationship', croFollowUpStatus: 'completed' }),
     Candidate.countDocuments({ queue: 'demand_calling', isOldDatabase: false, assignedDemandTelecaller: req.user._id }),
-    Candidate.countDocuments({ queue: 'counsellor' }),
+    Candidate.countDocuments({ ...counsellorScope, queue: 'counsellor' }),
     JobDemand.countDocuments({ status: 'Active' }),
     CallRecord.countDocuments({ employee: req.user._id, calledAt: { $gte: todayStart, $lte: todayEnd } })
   ]);
@@ -535,7 +614,11 @@ function buildCandidateFilter(q, user) {
   }
   if (q.qualification) filter.education = new RegExp(escapeRx(q.qualification), 'i');
   if (q.experience) filter.workExperience = new RegExp(escapeRx(q.experience), 'i');
-  if (q.demandId) filter.matchedDemandIds = q.demandId;
+  if (q.demandId) {
+    filter.$and = [...(filter.$and || []), {
+      $or: [{ matchedDemandIds: q.demandId }, { assignedDemand: q.demandId }, { rejectedDemand: q.demandId }]
+    }];
+  }
   if (q.decisionStatus) filter.latestDecisionStatus = q.decisionStatus;
   if (q.techStatus) filter.latestTechStatus = q.techStatus;
   if (q.telecallerId) filter.registeredBy = q.telecallerId;
@@ -741,7 +824,14 @@ app.post('/api/candidates', auth, allow(CAN_REGISTER), wrap(async (req, res) => 
 }));
 
 app.get('/api/candidates/:id', auth, wrap(async (req, res) => {
-  const candidate = await Candidate.findById(req.params.id).populate('matchedDemandIds');
+  const candidate = await Candidate.findById(req.params.id).populate({
+    path: 'matchedDemandIds',
+    populate: [
+      { path: 'assignedCallers', select: 'name' },
+      { path: 'assignedCROs', select: 'name' },
+      { path: 'assignedCounsellors', select: 'name' }
+    ]
+  });
   if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
 
   const [calls, whatsappLogs] = await Promise.all([
@@ -877,11 +967,9 @@ app.post('/api/candidates/:id/calls', auth, wrap(async (req, res) => {
 
   let demandObj = null;
   let demandLabel = '';
-  if (demandId) {
-    demandObj = await JobDemand.findById(demandId).lean();
-    if (demandObj) demandLabel = `${demandObj.demandCode} – ${demandObj.trade} (${demandObj.country})`;
-  } else if (candidate.matchedDemandIds?.length) {
-    demandObj = await JobDemand.findById(candidate.matchedDemandIds[0]).lean();
+  const targetDemandId = demandId || candidate.rejectedDemand || candidate.assignedDemand || candidate.matchedDemandIds?.[0];
+  if (targetDemandId) {
+    demandObj = await JobDemand.findById(targetDemandId).lean();
     if (demandObj) demandLabel = `${demandObj.demandCode} – ${demandObj.trade} (${demandObj.country})`;
   }
 
@@ -918,10 +1006,10 @@ app.post('/api/candidates/:id/calls', auth, wrap(async (req, res) => {
   candidate.lastCalledByName = req.user.name;
   if (computedFollowUp) candidate.nextFollowUpDate = computedFollowUp;
 
-  // Job Demand Caller Routing: Not Interested -> Equal Round-Robin to Candidate Relationship Officer (Option 1)
+  // Job Demand Caller Routing: Not Interested -> Demand-Scoped Equal Round-Robin to Assigned CRO (Option 1)
   let reassignedTo = '';
   if ((req.user.role === 'job_demand_telecaller' || req.user.role === 'super_admin') && decisionStatus === 'Not Interested') {
-    const cro = await pickRoundRobinCRO();
+    const cro = await pickDemandUser(demandObj, 'relationship_officer');
     candidate.queue = 'relationship';
     candidate.croCategory = 'demand_not_interested';
     if (cro) { candidate.assignedCRO = cro._id; candidate.assignedCROName = cro.name; reassignedTo = cro.name; }
@@ -944,7 +1032,7 @@ app.post('/api/candidates/:id/calls', auth, wrap(async (req, res) => {
     candidate.croLastFollowUpCompletedAt = new Date();
     candidate.croLastFollowUpByName = req.user.name;
     if (decisionStatus === 'Interested') {
-      const caller = await pickRoundRobinDemandCaller();
+      const caller = await pickDemandUser(demandObj, 'job_demand_telecaller');
       candidate.queue = 'demand_calling';
       candidate.croCategory = '';
       if (caller) {
@@ -996,7 +1084,9 @@ app.post('/api/candidates/:id/whatsapp-channel', auth, wrap(async (req, res) => 
 app.post('/api/candidates/:id/reassign-demand-caller', auth, wrap(async (req, res) => {
   const candidate = await Candidate.findById(req.params.id);
   if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
-  const caller = await pickRoundRobinDemandCaller();
+  const targetDemandId = req.body?.demandId || candidate.rejectedDemand || candidate.assignedDemand || candidate.matchedDemandIds?.[0];
+  const targetDemand = targetDemandId ? await JobDemand.findById(targetDemandId).lean() : null;
+  const caller = await pickDemandUser(targetDemand, 'job_demand_telecaller');
   candidate.queue = 'demand_calling';
   candidate.croCategory = '';
   candidate.latestDecisionStatus = 'Interested';
@@ -1033,15 +1123,21 @@ app.post('/api/candidates/:id/assign-counsellor', auth, wrap(async (req, res) =>
   if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
   const { counsellorId, demandId, remarks } = req.body || {};
 
+  const resolvedDemandId = demandId || candidate.assignedDemand || candidate.matchedDemandIds?.[0];
+  const targetDemand = resolvedDemandId ? await JobDemand.findById(resolvedDemandId).lean() : null;
+  const demandLabel = targetDemand ? `${targetDemand.demandCode} – ${targetDemand.trade} (${targetDemand.country})` : '';
+  const allowedCounsellors = targetDemand ? cleanIdArray(targetDemand.assignedCounsellors) : [];
+
   let counsellor = null;
   if (counsellorId) {
+    if (allowedCounsellors.length > 0 && !allowedCounsellors.includes(String(counsellorId)) && req.user.role !== 'super_admin') {
+      return res.status(403).json({ message: 'Yeh Counsellor is Job Demand par assigned nahi hai. Sirf assigned Counsellor ko hi lead bhej sakte hain.' });
+    }
     counsellor = await User.findById(counsellorId);
     if (!counsellor) return res.status(404).json({ message: 'Counsellor not found' });
-  }
-  let demandLabel = '';
-  if (demandId) {
-    const d = await JobDemand.findById(demandId).lean();
-    if (d) demandLabel = `${d.demandCode} – ${d.trade} (${d.country})`;
+  } else {
+    // Auto Round-Robin strictly among Counsellors assigned to this Job Demand (or All Active if none selected)
+    counsellor = await pickDemandUser(targetDemand, 'counsellor');
   }
 
   candidate.queue = 'counsellor';
@@ -1052,12 +1148,12 @@ app.post('/api/candidates/:id/assign-counsellor', auth, wrap(async (req, res) =>
   candidate.assignedCounsellorAt = new Date();
   candidate.assignedByTelecaller = req.user._id;
   candidate.assignedByTelecallerName = req.user.name;
-  candidate.assignedDemand = demandId || undefined;
+  candidate.assignedDemand = targetDemand?._id || undefined;
   candidate.assignedDemandLabel = demandLabel;
   await candidate.save();
 
   await CallRecord.create({
-    candidate: candidate._id, demand: demandId || undefined, demandLabel,
+    candidate: candidate._id, demand: targetDemand?._id || undefined, demandLabel,
     callType: 'manual', techStatus: 'Answered', decisionStatus: 'Interested',
     remarks: remarks || `Assigned to Counsellor: ${candidate.assignedCounsellorName}`,
     assignmentSnapshot: `Assigned to ${candidate.assignedCounsellorName}`,
@@ -1065,8 +1161,8 @@ app.post('/api/candidates/:id/assign-counsellor', auth, wrap(async (req, res) =>
   });
 
   await logActivity(req, 'ASSIGNED_COUNSELLOR', 'Candidate', candidate._id,
-    `Assigned ${candidate.crmId} (${candidate.name}) to ${candidate.assignedCounsellorName}`);
-  res.json({ candidate });
+    `Assigned ${candidate.crmId} (${candidate.name}) to ${candidate.assignedCounsellorName}${demandLabel ? ` [${demandLabel}]` : ''}`);
+  res.json({ candidate, assignedCounsellor: candidate.assignedCounsellorName });
 }));
 
 app.post('/api/candidates/:id/return-followup', auth, wrap(async (req, res) => {
@@ -1080,6 +1176,13 @@ app.post('/api/candidates/:id/return-followup', auth, wrap(async (req, res) => {
     return res.status(400).json({ message: 'Remark is mandatory.' });
   }
 
+  const targetDemandId = candidate.assignedDemand || candidate.matchedDemandIds?.[0];
+  const targetDemand = targetDemandId ? await JobDemand.findById(targetDemandId).lean() : null;
+  const cro = await pickDemandUser(targetDemand, 'relationship_officer');
+  if (cro) {
+    candidate.assignedCRO = cro._id;
+    candidate.assignedCROName = cro.name;
+  }
   candidate.queue = 'relationship';
   candidate.croCategory = 'demand_not_interested';
   candidate.croFollowUpStatus = 'pending';
